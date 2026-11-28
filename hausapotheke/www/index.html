@@ -1,0 +1,1559 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Meine Apotheke</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<script>
+/* Hausapotheke als Home-Assistant-Add-on: Daten liegen im Add-on (Ordner /data).
+   Alle Adressen sind relativ, damit es hinter Home-Assistant-Ingress funktioniert. */
+(function(){
+  var docs=new Map(),rev=-1,ready=false,started=null,subs=new Set(),errSubs=new Set(),busy=0,timer=null;
+  function emit(){subs.forEach(function(f){try{f()}catch(e){console.error(e)}})}
+  function api(method,url,body){return fetch(url,{method:method,headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,credentials:'same-origin',cache:'no-store'}).then(function(r){if(!r.ok)return r.json().catch(function(){return{}}).then(function(j){throw{code:r.status===400?'invalid_argument':'unavailable',message:j.error||('Fehler '+r.status)}});return r.json()})}
+  function pull(){
+    if(busy)return Promise.resolve();
+    return api('GET','api/state').then(function(s){
+      if(busy)return;
+      if(s.rev!==rev){rev=s.rev;docs=new Map(Object.keys(s.docs||{}).map(function(k){return[k,s.docs[k]]}));ready=true;emit()}
+      else if(!ready){ready=true;emit()}
+    });
+  }
+  function start(){
+    if(started)return started;
+    started=pull().then(function(){
+      timer=setInterval(function(){pull().catch(function(){})},4000);
+      document.addEventListener('visibilitychange',function(){if(!document.hidden)pull().catch(function(){})});
+    });
+    return started;
+  }
+  function write(path,d){busy++;docs.set(path,d);emit();
+    return api('POST','api/doc',{path:path,data:d}).then(function(r){rev=r.rev}).finally(function(){busy--})}
+  function del(path){busy++;docs.delete(path);emit();
+    return api('POST','api/delete',{path:path}).then(function(r){rev=r.rev}).finally(function(){busy--})}
+  function clone(o){return JSON.parse(JSON.stringify(o))}
+  function mkDoc(path,v){return{id:path.split('/').pop(),exists:!!v,data:function(){return v?clone(v):undefined},metadata:{fromCache:false,hasPendingWrites:false}}}
+  function watch(f,eb){subs.add(f);f();start().catch(function(e){if(eb)eb({code:'unavailable',message:String(e&&e.message||e)})});return function(){subs.delete(f)}}
+  function ref(path){return{id:path.split('/').pop(),path:path,
+    set:function(d){return write(path,clone(d))},
+    update:function(d){var cur=docs.get(path);if(!cur)return Promise.reject({code:'invalid_argument',message:'Eintrag fehlt'});return write(path,Object.assign({},cur,clone(d)))},
+    delete:function(){return del(path)},
+    get:function(){return start().then(function(){return mkDoc(path,docs.get(path))})},
+    onSnapshot:function(cb,eb){return watch(function(){if(ready)cb(mkDoc(path,docs.get(path)))},eb)}}}
+  function coll(name){return{path:name,
+    doc:function(id){return ref(name+'/'+(id||('h'+Date.now().toString(36)+Math.random().toString(36).slice(2,8))))},
+    onSnapshot:function(cb,eb){return watch(function(){if(!ready)return;var ds=[];docs.forEach(function(v,p){if(p.indexOf(name+'/')===0&&p.split('/').length===2)ds.push(mkDoc(p,v))});cb({docs:ds,size:ds.length,empty:!ds.length,metadata:{fromCache:false,hasPendingWrites:false},docChanges:function(){return[]}})},eb)}}}
+  var DB={doc:ref,collection:coll};
+  var DL={save:function(o){var blob=o.data instanceof Blob?o.data:new Blob([o.data],{type:/\.pdf$/i.test(o.filename)?'application/pdf':'application/octet-stream'});var url=URL.createObjectURL(blob);
+    if(window.parent!==window){var w=window.open(url,'_blank');if(w){setTimeout(function(){URL.revokeObjectURL(url)},60000);return Promise.resolve({status:'saved'})}}
+    var a=document.createElement('a');a.href=url;a.download=o.filename;document.body.appendChild(a);a.click();setTimeout(function(){URL.revokeObjectURL(url);a.remove()},2000);return Promise.resolve({status:'saved'})}};
+  window.claude={use:function(n){if(n==='db')return Promise.resolve(DB);if(n==='downloads')return Promise.resolve(DL);return Promise.resolve(null)}};
+})();
+</script>
+
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<style>
+/* VOICE: warm, ruhig, familiär – eine App, die man gern aufmacht
+   IDEA: die Hausapotheke als Familien-App (nach der Vorlage der Nutzerin)
+   PICTURE: die Liste selbst; gezeichnete Familien-Avatare als Filter
+   COLOUR and TYPE: warmes Beige, Salbeigrün, weiße Karten; Figtree
+   LAYOUT: Titel, Umschalter, Suche, Avatar-Reihe, Karten, Tab-Leiste unten */
+:root{color-scheme:light dark;--bg:#f6f3ee;--card:#fff;--ink:#26302b;--muted:#77817b;--line:#e7e1d8;--chip:#f2eee7;--sage:#5d8a73;--sage2:#e4ede7;--onsage:#fff;--av:#f0e6da;--ok:#7db594;--soon:#ee9f35;--exp:#d6534d;--expbg:#fbe4e1;--soonbg:#fdefda;--shadow:0 1px 2px rgba(60,50,40,.05),0 8px 22px rgba(60,50,40,.07)}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#121815;--card:#1b231f;--ink:#e8ede9;--muted:#98a59d;--line:#2b3631;--chip:#232d28;--sage:#7aae92;--sage2:#22332a;--onsage:#0d1511;--av:#dccdbd;--expbg:#3b201f;--soonbg:#3a2c14;--exp:#ef7a75;--shadow:0 1px 2px rgba(0,0,0,.3),0 8px 22px rgba(0,0,0,.25)}}
+:root[data-theme=dark]{--bg:#121815;--card:#1b231f;--ink:#e8ede9;--muted:#98a59d;--line:#2b3631;--chip:#232d28;--sage:#7aae92;--sage2:#22332a;--onsage:#0d1511;--av:#dccdbd;--expbg:#3b201f;--soonbg:#3a2c14;--exp:#ef7a75;--shadow:0 1px 2px rgba(0,0,0,.3),0 8px 22px rgba(0,0,0,.25)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Figtree,system-ui,-apple-system,sans-serif;overflow-x:clip;padding-bottom:calc(110px + env(safe-area-inset-bottom))}
+button{font:inherit;color:inherit}
+.wrap{max-width:720px;margin:0 auto;padding:0 max(20px,4vw)}
+.topbar{display:flex;justify-content:space-between;align-items:center;padding:14px 0 0}
+.tright{display:flex;gap:4px}
+.ibtn{position:relative;width:46px;height:46px;border:0;background:none;border-radius:50%;display:grid;place-items:center;cursor:pointer;color:var(--ink)}
+.ibtn:hover{background:var(--chip)}
+.ibtn svg{width:28px;height:28px}
+.nbadge{position:absolute;top:4px;right:3px;min-width:19px;height:19px;padding:0 5px;border-radius:10px;background:var(--exp);color:#fff;font-size:12px;font-weight:700;display:grid;place-items:center}
+.nbadge:empty{display:none}
+svg.i{fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+h1{font-size:clamp(32px,8.6vw,42px);font-weight:800;line-height:1.08;letter-spacing:-.02em;margin:10px 0 4px}
+.sum{border:0;background:none;padding:0;color:var(--muted);font-size:15px;cursor:pointer;text-align:left;min-height:30px;margin-bottom:14px}
+.sum b{color:var(--ink);font-weight:600}
+.segm{display:flex;background:var(--chip);border-radius:16px;padding:5px;gap:4px}
+.segm button{flex:1 1 auto;min-height:46px;border:0;border-radius:12px;background:none;font-size:16px;font-weight:600;cursor:pointer;padding:0 10px;white-space:nowrap}
+.segm button.on{background:var(--sage);color:var(--onsage);box-shadow:0 2px 6px rgba(40,70,55,.25)}
+.search{display:flex;align-items:center;gap:8px;background:var(--card);border:1.5px solid var(--line);border-radius:16px;padding:0 4px 0 16px;margin-top:14px}
+.search:focus-within{border-color:var(--sage)}
+.search>svg{width:22px;height:22px;color:var(--muted);flex:none}
+.search input{border:0;background:none;outline:none;min-height:52px;padding:0;font-size:17px}
+.fbtn .fdot{position:absolute;top:9px;right:9px;width:9px;height:9px;border-radius:50%;background:var(--sage);border:2px solid var(--card)}
+.people{display:flex;gap:12px;overflow-x:auto;padding:18px 2px 6px;scrollbar-width:none}
+.people::-webkit-scrollbar{display:none}
+.person{flex:none;width:78px;display:grid;justify-items:center;gap:6px;border:0;background:none;cursor:pointer;padding:0;font-size:15px}
+.person span{max-width:78px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.avw{display:block;width:70px;height:70px;border-radius:50%;overflow:hidden;background:var(--av);flex:none}
+.avw svg{display:block;width:100%;height:100%}
+.person.on .avw{box-shadow:0 0 0 3px var(--bg),0 0 0 6px var(--sage)}
+.allav{display:grid;grid-template-columns:1fr 1fr;gap:2px;padding:9px;background:var(--sage2)}
+.allav i{display:block;border-radius:50%;overflow:hidden;background:var(--av)}
+.actf{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.actf button{border:1px solid var(--line);background:var(--card);border-radius:999px;min-height:36px;padding:0 12px;font-size:14px;font-weight:600;cursor:pointer}
+.list{display:grid;gap:14px;margin-top:14px}
+.bchips{display:flex;gap:8px;overflow-x:auto;margin-top:12px;padding:2px;scrollbar-width:none}
+.bchips::-webkit-scrollbar{display:none}
+.bchips .chip{flex:none;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.bchips .chip svg{width:18px;height:18px}
+.bchips .chip small{font-size:13px;opacity:.7}
+.kit{margin-top:14px;background:var(--card);border:1px solid var(--line);border-radius:22px;box-shadow:var(--shadow);padding:16px 18px}
+.kit:empty{display:none}
+.khead{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.khead b{font-size:18px;display:block;line-height:1.3}.khead small{color:var(--muted);font-size:14px}
+.kst{font-size:14px;font-weight:700;padding:5px 12px;border-radius:999px;background:var(--sage2);color:var(--sage);white-space:nowrap}
+.kst.warn{background:var(--soonbg);color:#94600a}.kst.bad{background:var(--expbg);color:var(--exp)}
+.krows{margin-top:10px}
+.krow{display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line);flex-wrap:wrap}
+.kchk{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;flex:none;background:var(--sage2);color:var(--sage)}
+.kchk.miss{background:var(--expbg);color:var(--exp)}
+.kchk svg{width:16px;height:16px;stroke-width:3}
+.kname{flex:1 1 150px;font-weight:600}.kname small{display:block;color:var(--muted);font-size:13px;font-weight:400}
+.klink{border:0;background:none;color:var(--sage);font-weight:700;font-size:15px;padding:0;margin-top:8px;cursor:pointer;min-height:44px}
+.more{display:block;width:100%;border:1.5px dashed var(--line);background:none;border-radius:16px;min-height:48px;font-size:15px;font-weight:600;color:var(--sage);cursor:pointer}
+.slist li.grph{list-style:none;font-weight:700;font-size:15px;color:var(--muted);margin-top:6px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:22px;box-shadow:var(--shadow);padding:16px 18px;display:grid;gap:8px;text-align:left;width:100%;cursor:pointer}
+.card:hover{border-color:var(--sage)}
+.cmain{all:unset;box-sizing:border-box;display:grid;gap:8px;cursor:pointer;width:100%;border-radius:12px}
+.cmain:focus-visible{outline:3px solid var(--sage);outline-offset:4px}
+.qa{display:flex;gap:8px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:10px}
+.qa button{min-height:40px;border-radius:999px;border:1px solid var(--line);background:var(--chip);font-size:14px;font-weight:600;padding:0 14px;cursor:pointer}
+.qa button.bad{color:var(--exp)}
+details.more-d{background:var(--card);border:1.5px solid var(--line);border-radius:14px;padding:12px 14px}
+details.more-d>summary{cursor:pointer;font-weight:600;font-size:15px;min-height:28px}
+details.more-d[open]>summary{margin-bottom:12px}
+details.more-d .f{margin-bottom:12px}
+details.more-d details.opn{border-color:var(--line);margin-bottom:12px}
+.toast.act{pointer-events:auto}
+body:has(.ov:not([hidden])) .toast{bottom:auto;top:calc(16px + env(safe-area-inset-top))}
+.fact .btn{white-space:normal;line-height:1.15;padding:0 12px}
+.undo{border:0;background:none;color:inherit;font-weight:700;text-decoration:underline;font-size:15px;margin-left:6px;min-height:32px;cursor:pointer}
+.rgrp{font-weight:700;color:var(--muted);font-size:15px;margin:14px 0 4px}
+.rrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 0;border-bottom:1px solid var(--line)}
+.rinfo{flex:1 1 160px}.rinfo b{display:block}.rinfo small{color:var(--muted);font-size:14px}
+.rrow.weg .rinfo{opacity:.5;text-decoration:line-through}
+.rbtn{display:flex;gap:6px;flex-wrap:wrap}
+.rbtn button{min-height:42px;border-radius:999px;border:1.5px solid var(--line);background:var(--card);font-size:14px;font-weight:600;padding:0 13px;cursor:pointer}
+.rbtn button.on{background:var(--sage);border-color:var(--sage);color:var(--onsage)}
+.rbtn button.bad{color:var(--exp)}
+.tipp p{margin:10px 0}
+.verdict{border-radius:14px;padding:12px 14px;font-weight:600;font-size:15px;background:var(--sage2);color:var(--sage)}
+.verdict.bad{background:var(--expbg);color:var(--exp)}
+.crow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 0;border-bottom:1px solid var(--line)}
+.crow .rinfo small{display:block}
+.bthumbs{display:flex;flex-wrap:wrap;gap:10px}
+.bthumbs:empty{display:none}
+.bth{position:relative}
+.bth img{width:76px;height:76px;object-fit:cover;border-radius:12px;display:block}
+.bth button{position:absolute;top:-7px;right:-7px;width:26px;height:26px;border-radius:50%;border:0;background:var(--ink);color:var(--bg);font-size:16px;line-height:1;cursor:pointer}
+.brow{display:flex;gap:10px;align-items:flex-start;padding:12px 0;border-bottom:1px solid var(--line)}
+.brow>input{width:24px;height:24px;min-height:0;padding:0;margin-top:13px;accent-color:var(--sage);flex:none}
+.brow.off .bf{opacity:.45}
+.bf{flex:1;display:grid;gap:6px}
+.bf input,.bf select{min-height:44px;padding:6px 12px;font-size:15px}
+.bf .b2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 64px;gap:6px}
+.bf .bwarn{color:#94600a;font-size:13px;font-weight:600}
+.bigact{display:grid;gap:8px;margin-top:6px}
+.search input:focus{box-shadow:none;border:0}
+.cuse{display:flex;gap:8px;align-items:flex-start;background:var(--sage2);color:var(--ink);border-radius:12px;padding:8px 12px;font-size:15px;font-weight:500;line-height:1.35}
+.cuse svg{width:18px;height:18px;flex:none;color:var(--sage);margin-top:1px}
+.cuse .ul{display:block}.cuse b{font-weight:700}
+.cuse.none{background:none;border:1.5px dashed var(--line);color:var(--muted);font-weight:500}
+.rz{margin-top:6px;min-height:42px!important;font-size:15px!important;padding:6px 12px!important}
+.ctitle{font-size:19px;font-weight:700;line-height:1.25;overflow-wrap:anywhere}
+.csub{color:var(--muted);font-size:15px;margin-top:-4px}
+.ctags{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}
+.pchip{display:inline-flex;align-items:center;gap:6px;font-size:15px;white-space:nowrap}
+.pchip .avw{width:28px;height:28px}
+.tag{font-size:14px;padding:3px 10px;border-radius:9px;border:1px solid var(--line);background:var(--chip);white-space:nowrap}
+.tag.warn{background:var(--soonbg);border-color:transparent}.tag.bad{background:var(--expbg);border-color:transparent}
+.cstat{display:flex;align-items:center;gap:9px;font-size:15px;font-weight:500}
+.dot{width:11px;height:11px;border-radius:50%;flex:none;background:var(--muted)}
+.dot.ok{background:var(--ok)}.dot.soon{background:var(--soon)}.dot.exp{background:var(--exp)}
+.cstat.exp{color:var(--exp);font-weight:600}
+.empty{color:var(--muted);text-align:center;padding:28px 12px;list-style:none}
+.empty.big{background:var(--card);border-radius:22px;box-shadow:var(--shadow);padding:34px 22px}
+.empty.big h2{color:var(--ink);margin:0 0 6px;font-size:24px}
+.empty.big p{margin:0 auto 18px;max-width:40ch}
+.note{background:var(--expbg);border-radius:14px;padding:10px 14px;font-size:14px;margin:12px 0}
+.btn{min-height:48px;padding:0 20px;border-radius:999px;border:1.5px solid var(--line);background:var(--card);font-size:16px;font-weight:600;cursor:pointer;white-space:nowrap}
+.btn.pri{background:var(--sage);border-color:var(--sage);color:var(--onsage)}
+.btn.bad{color:var(--exp)}
+.btn.sm{min-height:44px;font-size:15px;padding:0 15px}
+button:focus-visible,.card:focus-visible{outline:3px solid var(--sage);outline-offset:2px}
+input,select{font:inherit;font-size:16px;color:var(--ink);background:var(--card);border:1.5px solid var(--line);border-radius:14px;min-height:50px;padding:8px 14px;width:100%}
+input:focus,select:focus{outline:none;border-color:var(--sage);box-shadow:0 0 0 3px var(--sage2)}
+.scan{display:flex;flex-wrap:wrap;align-items:center;gap:10px;background:var(--sage2);border-radius:16px;padding:10px 12px}
+.scan .btn{display:inline-flex;align-items:center;gap:8px}
+.scan .btn svg{width:20px;height:20px}
+.thumbs{display:flex;gap:6px}
+.thumbs:empty{display:none}
+.thumbs img{width:52px;height:52px;object-fit:cover;border-radius:10px;display:block}
+#scanStat{margin:0;flex:1 1 100%;color:var(--ink)}
+#scanStat:empty{display:none}
+#bStat.busy::before,#scanStat.busy::before{content:"";display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--sage);margin-right:8px;animation:pulse .8s infinite alternate}
+@keyframes pulse{from{opacity:.25}to{opacity:1}}
+@media(prefers-reduced-motion:reduce){#scanStat.busy::before,#bStat.busy::before{animation:none}}
+.tabs{position:fixed;left:0;right:0;bottom:0;z-index:6;background:var(--card);border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(5,minmax(0,1fr));padding-bottom:env(safe-area-inset-bottom)}
+.tab{border:0;background:none;min-height:70px;display:grid;justify-items:center;align-content:center;gap:3px;font-size:13px;font-weight:500;color:var(--muted);cursor:pointer;position:relative}
+.tab svg{width:27px;height:27px}
+.tab.on{color:var(--sage);font-weight:700}
+.tab.on svg{fill:var(--sage2)}
+.tbadge{position:absolute;top:8px;left:calc(50% + 8px);min-width:19px;height:19px;padding:0 5px;border-radius:10px;background:var(--exp);color:#fff;font-size:12px;font-weight:700;display:grid;place-items:center}
+.tbadge:empty{display:none}
+.addtab{color:var(--sage);font-weight:700}
+.addtab .plus{width:50px;height:50px;border-radius:50%;background:var(--sage);color:var(--onsage);display:grid;place-items:center;margin-top:-22px;box-shadow:0 6px 16px rgba(40,70,55,.3);border:4px solid var(--card)}
+.addtab .plus svg{width:26px;height:26px;stroke-width:2.4}
+.addtab[aria-expanded=true] .plus svg{transform:rotate(45deg)}
+.addmenu{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(82px + env(safe-area-inset-bottom));z-index:7;background:var(--card);border:1px solid var(--line);border-radius:22px;box-shadow:0 12px 32px rgba(40,50,45,.22);padding:8px;display:grid;width:min(340px,calc(100% - 32px))}
+.addmenu button{border:0;background:none;text-align:left;min-height:60px;padding:6px 10px;border-radius:14px;cursor:pointer;display:flex;align-items:center;gap:12px;font-size:16px;font-weight:600}
+.addmenu button:hover{background:var(--chip)}
+.addmenu small{display:block;font-weight:400;color:var(--muted);font-size:13px}
+.addmenu .kic{width:42px;height:42px;flex:none}
+.hint{font-size:14px;color:var(--muted);margin:0 0 10px}
+h2.sec{font-size:22px;font-weight:700;margin:28px 0 8px}
+.vhead{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:20px;box-shadow:var(--shadow);padding:6px 16px}
+.prow{display:flex;align-items:center;gap:10px;min-height:58px;border-bottom:1px solid var(--line);flex-wrap:wrap;padding:6px 0}
+.prow:last-child{border-bottom:0}
+.prow .grow{flex:1 1 140px}
+.prow input,.prow select{min-height:46px}
+.x{font-size:24px;line-height:1;width:44px;height:44px;border:0;background:none;color:var(--muted);cursor:pointer;border-radius:12px;flex:none}
+.x:hover{background:var(--chip);color:var(--ink)}
+.addrow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;margin:12px 0 0}
+.kgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,152px),1fr));gap:12px;margin-top:14px}
+.ktile{background:var(--card);border:1px solid var(--line);border-radius:20px;box-shadow:var(--shadow);padding:16px;display:grid;gap:10px;text-align:left;cursor:pointer}
+.ktile:hover{border-color:var(--sage)}
+.kic{width:46px;height:46px;border-radius:14px;background:var(--sage2);color:var(--sage);display:grid;place-items:center}
+.kic svg{width:26px;height:26px}
+.ktile b{font-size:17px;line-height:1.25;display:block}
+.ktile small{display:block;color:var(--muted);font-size:14px}
+.ktile em{font-style:normal;font-size:13px;font-weight:600;color:var(--soon)}
+.ktile em.bad{color:var(--exp)}
+.slist{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+.srow{display:flex;align-items:center;justify-content:space-between;gap:8px 10px;padding:12px 14px;border:1px solid var(--line);border-radius:18px;background:var(--card);box-shadow:var(--shadow);flex-wrap:wrap}
+.sinfo{display:grid;flex:1 1 180px}
+.sinfo span{font-size:14px;color:var(--muted)}
+.racts{display:flex;gap:8px;flex-wrap:wrap}
+.chk{display:flex;align-items:center;gap:12px;flex:1;min-height:40px;cursor:pointer}
+.chk input{width:22px;height:22px;min-height:0;accent-color:var(--sage);flex:none;margin:0;padding:0}
+.srow.done .chk span{text-decoration:line-through;color:var(--muted)}
+.box{margin-bottom:12px}
+.box h3{font-size:17px;margin:12px 0 2px}
+.scount{font-weight:700;font-variant-numeric:tabular-nums;font-size:14px;padding:2px 10px;border-radius:999px;white-space:nowrap;background:var(--sage2);color:var(--sage)}
+.scount.miss{background:var(--expbg);color:var(--exp)}
+.sw{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--muted);cursor:pointer;white-space:nowrap}
+.sw input{width:20px;height:20px;min-height:0;padding:0;accent-color:var(--sage)}
+.ov{position:fixed;inset:0;z-index:20;background:rgba(30,30,25,.42);display:flex;align-items:flex-end;justify-content:center}
+.sheet{width:100%;max-width:640px;max-height:92vh;overflow:auto;background:var(--bg);border-radius:26px 26px 0 0;padding:10px 20px calc(20px + env(safe-area-inset-bottom));display:grid;gap:14px}
+.grab{width:42px;height:5px;border-radius:3px;background:var(--line);margin:0 auto}
+.shead{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.shead h2{margin:0;font-size:24px;font-weight:800}
+.f label,.lab{display:block;font-size:14px;font-weight:600;color:var(--muted);margin-bottom:5px}
+.row2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+@media(max-width:420px){.row2{grid-template-columns:minmax(0,1fr)}}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{min-height:42px;padding:0 14px;border-radius:999px;border:1.5px solid var(--line);background:var(--card);font-size:15px;font-weight:600;cursor:pointer}
+.chip.on{background:var(--sage);border-color:var(--sage);color:var(--onsage)}
+.pick{display:flex;flex-wrap:wrap;gap:8px}
+.pk{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:4px 14px 4px 4px;border-radius:999px;border:1.5px solid var(--line);background:var(--card);font-size:15px;font-weight:600;cursor:pointer}
+.pk .avw{width:34px;height:34px}
+.pk.on{border-color:var(--sage);background:var(--sage2)}
+.pk.fam{padding-left:14px}
+details.opn{background:var(--card);border:1.5px solid var(--line);border-radius:14px;padding:12px 14px}
+details.opn summary{cursor:pointer;font-weight:600;font-size:15px}
+details.opn[open] summary{margin-bottom:10px}
+.fact{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.fact2{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+@media(min-width:700px){.ov{align-items:center}.sheet{border-radius:26px}.grab{display:none}}
+#conf{align-items:center}
+.cbox{background:var(--bg);border-radius:20px;padding:22px;max-width:380px;width:calc(100% - 32px);box-shadow:var(--shadow)}
+.cbox p{margin:0;font-size:17px}
+.cact{display:flex;justify-content:flex-end;gap:8px;margin-top:16px;flex-wrap:wrap}
+.toast{position:fixed;left:50%;bottom:calc(96px + env(safe-area-inset-bottom));transform:translate(-50%,14px);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:12px;font-size:15px;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;z-index:30;max-width:calc(100% - 32px);text-align:center}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+@media(prefers-reduced-motion:reduce){.toast{transition:none}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="topbar">
+    <button class="ibtn" id="meBtn" type="button" aria-label="Verwalten"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><circle cx="12" cy="10" r="3.2"/><path d="M6.6 18.4c1.3-2.2 3.2-3.3 5.4-3.3s4.1 1.1 5.4 3.3"/></svg></button>
+    <div class="tright">
+      <button class="ibtn" id="pdfBtn" type="button" aria-label="Bestand als PDF"><svg class="i" viewBox="0 0 24 24"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h6"/></svg></button>
+      <button class="ibtn" id="bellBtn" type="button" aria-label="Ablaufende Medikamente"><svg class="i" viewBox="0 0 24 24"><path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></svg><span class="nbadge" id="bellBadge"></span></button>
+    </div>
+  </div>
+  <div id="banner" class="note" hidden></div>
+
+  <section id="v-uebersicht">
+    <h1>Meine Apotheke</h1>
+    <button class="sum" id="sum" type="button"></button>
+    <div class="segm" id="segm" role="group" aria-label="Bereich">
+      <button type="button" data-seg="haus">Hausapotheke</button><button type="button" data-seg="reise">Reiseapotheke</button>
+    </div>
+    <div class="kit" id="kit"></div>
+    <div class="search">
+      <svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+      <input id="q" type="search" placeholder="Medikament suchen …" aria-label="Medikament suchen" autocomplete="off">
+      <button class="ibtn fbtn" id="filtBtn" type="button" aria-label="Filter"><svg class="i" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/></svg><span class="fdot" id="fdot" hidden></span></button>
+    </div>
+    <div class="bchips" id="boxChips"></div>
+    <div class="people" id="people"></div>
+    <div class="actf" id="actf"></div>
+    <div class="list" id="list"></div>
+  </section>
+
+  <section id="v-kategorien" hidden>
+    <h1>Boxen</h1>
+    <p class="hint">Eure Boxen zuhause – eine pro Beschwerde. Tippen zeigt den Inhalt. Die Reiseapotheke nutzt dieselben Kategorien.</p>
+    <div class="panel" style="padding:14px 16px;margin-top:14px;display:flex;align-items:center;gap:12px;flex-wrap:wrap"><div style="flex:1 1 180px"><b>Alles durchsehen</b><br><small class="hint" id="lastCheck" style="margin:0"></small></div><button class="btn pri sm" type="button" data-rev="haus">Starten</button></div>
+    <div class="panel bulkEntry" hidden style="padding:14px 16px;margin-top:12px;display:flex;align-items:center;gap:12px;flex-wrap:wrap"><div style="flex:1 1 180px"><b>Box abfotografieren</b><br><small class="hint" style="margin:0">Mehrere Packungen auf einmal eintragen – ideal zum Einrichten.</small></div><button class="btn sm" type="button" data-bulk>Fotos machen</button></div>
+    <div class="kgrid" id="kgrid"></div>
+    <h2 class="sec">Boxen bearbeiten</h2>
+    <p class="hint">So benennen, wie es auf euren Boxen steht.</p>
+    <div class="panel" id="katList"></div>
+    <form class="addrow" id="addKat"><input id="katIn" placeholder="Neue Box, z. B. Insektenstiche" aria-label="Neue Box" autocomplete="off"><button class="btn pri sm">Hinzufügen</button></form>
+  </section>
+
+  <section id="v-einkauf" hidden>
+    <div class="vhead"><h1>Einkaufsliste</h1><button class="btn sm" id="copyBtn" type="button">Kopieren</button></div>
+    <h2 class="sec">Automatisch erkannt</h2>
+    <p class="hint">Abgelaufen, leer, fast leer oder im Vorrat fehlend. Verschwindet von selbst, sobald die neue Packung eingetragen ist.</p>
+    <ul class="slist" id="autoList"></ul>
+    <h2 class="sec">Eigene Einträge</h2>
+    <form class="addrow" id="addShop" style="margin:0 0 12px"><input id="shopIn" placeholder="z. B. Pflaster groß" aria-label="Neuer Eintrag" autocomplete="off"><button class="btn pri sm">Hinzufügen</button></form>
+    <ul class="slist" id="manList"></ul>
+    <p><button class="btn sm" id="clearDone" type="button" hidden>Erledigte entfernen</button></p>
+  </section>
+
+  <section id="v-verwalten" hidden>
+    <h1>Verwalten</h1>
+    <h2 class="sec">Familie</h2>
+    <p class="hint">Für wen ist ein Medikament? Danach filtert die Übersicht.</p>
+    <div class="panel" id="persList"></div>
+    <form class="addrow" id="addPers"><input id="persIn" placeholder="Name, z. B. Oma" aria-label="Neue Person" autocomplete="off"><button class="btn pri sm">Hinzufügen</button></form>
+    <h2 class="sec">Reiseapotheke</h2>
+    <p class="hint">Immer gepackt und getrennt von den Boxen zuhause. Habt ihr mehrere (z. B. eine fürs Auto), legt sie hier an.</p>
+    <div class="panel" id="orteList"></div>
+    <form class="addrow" id="addOrt"><input id="ortIn" placeholder="Weitere, z. B. Auto-Apotheke" aria-label="Neue Reiseapotheke" autocomplete="off"><button class="btn pri sm">Hinzufügen</button></form>
+    <h2 class="sec" id="vorratSec">Vorrat & Packliste</h2>
+    <p class="hint">Was soll an jedem Ort immer da sein? Bei der Reiseapotheke ist das eure Packliste. Fehlt etwas, steht es automatisch auf der Einkaufsliste. Gezählt werden Packungen mit passendem Namen, die weder abgelaufen noch leer sind.</p>
+    <div class="panel" id="sollWrap"></div>
+    <h2 class="sec">Warnen vor Ablauf</h2>
+    <select id="warnSel" aria-label="Warnzeitraum" style="max-width:320px">
+      <option value="1">1 Monat vorher</option><option value="2">2 Monate vorher</option><option value="3">3 Monate vorher</option><option value="6">6 Monate vorher</option>
+    </select>
+    <h2 class="sec">Gemeinsam nutzen</h2>
+    <div class="panel tipp">
+      <p><b>Gemeinsam:</b> Die Daten liegen im Home-Assistant-Add-on „Hausapotheke“. Alle, die sich bei Home Assistant anmelden, sehen denselben Bestand. Änderungen erscheinen bei den anderen nach wenigen Sekunden.</p>
+      <p><b>Am Handy:</b> In der Home-Assistant-App über die Seitenleiste öffnen. Die Daten sind in den Home-Assistant-Backups enthalten.</p>
+    </div>
+    <h2 class="sec">Export</h2>
+    <button class="btn pri" id="pdfBtn2" type="button">Bestand als PDF speichern</button>
+  </section>
+</div>
+
+
+<input type="file" id="cam" accept="image/*" capture="environment" hidden>
+<input type="file" id="bCamIn" accept="image/*" capture="environment" hidden>
+<input type="file" id="bGalIn" accept="image/*" multiple hidden>
+
+<nav class="tabs" aria-label="Bereiche">
+  <button class="tab on" data-tab="uebersicht" type="button"><svg class="i" viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v9h-5.5v-6h-5v6H4z"/></svg>Übersicht</button>
+  <button class="tab" data-tab="kategorien" type="button"><svg class="i" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/></svg>Boxen</button>
+  <button class="tab addtab" id="addTab" type="button" aria-haspopup="menu" aria-expanded="false"><span class="plus"><svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span>Neu</button>
+  <button class="tab" data-tab="einkauf" type="button"><svg class="i" viewBox="0 0 24 24"><path d="M3 4h2l2.4 11h10.2L20 8H6.2"/><circle cx="9.5" cy="19" r="1.4"/><circle cx="16.5" cy="19" r="1.4"/></svg>Einkauf<span class="tbadge" id="shopBadge"></span></button>
+  <button class="tab" data-tab="verwalten" type="button"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c1-4.2 4.2-6.2 7.5-6.2s6.5 2 7.5 6.2"/></svg>Verwalten</button>
+</nav>
+<div class="addmenu" id="addMenu" role="menu" hidden>
+  <button type="button" role="menuitem" data-cm="one" class="needcam"><span class="kic"><svg class="i" viewBox="0 0 24 24"><path d="M3.5 8h3.3l1.9-2.6h6.6L17.2 8h3.3v11.5h-17z"/><circle cx="12" cy="13.4" r="3.7"/></svg></span><span>Packung fotografieren<small>Eine Packung, Daten werden ausgelesen</small></span></button>
+  <button type="button" role="menuitem" data-cm="many" class="needcam"><span class="kic"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="7" width="12" height="12" rx="2"/><path d="M8 4h11a2 2 0 0 1 2 2v11"/></svg></span><span>Mehrere auf einmal<small>Ganze Box abfotografieren</small></span></button>
+  <button type="button" role="menuitem" data-cm="hand"><span class="kic"><svg class="i" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg></span><span>Von Hand eintragen<small>Ohne Foto</small></span></button>
+</div>
+
+<div class="ov" id="filt" hidden>
+  <div class="sheet" role="dialog" aria-labelledby="filtT">
+    <div class="grab"></div>
+    <div class="shead"><h2 id="filtT">Filter</h2><button type="button" class="x" data-close="filt" aria-label="Schließen">×</button></div>
+    <div id="fcOrtW"><span class="lab">Reiseapotheke</span><div class="chips" id="fcOrt"></div></div>
+    <div><span class="lab">Box / Kategorie</span><div class="chips" id="fcKat"></div></div>
+    <div><span class="lab">Status</span><div class="chips" id="fcSt"></div></div>
+    <div><span class="lab">Sortieren</span><div class="chips" id="fcSort"></div></div>
+    <div class="fact"><button class="btn" type="button" id="filtReset">Zurücksetzen</button><button class="btn pri" type="button" data-close="filt">Fertig</button></div>
+  </div>
+</div>
+
+<div class="ov" id="sheet" hidden>
+  <form class="sheet" id="medForm" novalidate role="dialog" aria-labelledby="shTitle">
+    <div class="grab"></div>
+    <div class="shead"><h2 id="shTitle">Neue Packung</h2><button type="button" class="x" id="shClose" aria-label="Schließen">×</button></div>
+    <p class="hint" id="shHint" hidden></p>
+    <div class="scan" id="scanRow" hidden><div class="thumbs" id="thumbs"></div><button type="button" class="btn sm" id="scanBtn"><svg class="i" viewBox="0 0 24 24"><path d="M3.5 8h3.3l1.9-2.6h6.6L17.2 8h3.3v11.5h-17z"/><circle cx="12" cy="13.4" r="3.7"/></svg><span id="scanLbl">Foto auslesen</span></button><p class="hint" id="scanStat" aria-live="polite"></p></div>
+    <div class="f"><label for="fName">Name *</label><input id="fName" list="names" autocomplete="off" placeholder="z. B. Ibuprofen 400 mg"></div>
+    <div class="f"><label for="fZweck">Wofür? In euren Worten</label><input id="fZweck" autocomplete="off" placeholder="z. B. bei Arthrose-Schmerzen im Knie"></div>
+    <div class="f"><label for="fDosis">Wie viel? Optional, z. B. wie vom Arzt verordnet</label><input id="fDosis" autocomplete="off" placeholder="z. B. 1 Tablette, höchstens 2× am Tag"></div>
+    <div class="f"><label for="fDetails">Menge / Form</label><input id="fDetails" autocomplete="off" placeholder="z. B. 12 Tabletten, 1 Flasche (100 ml)"></div>
+    <div class="f"><span class="lab" id="woLab">Wo liegt es?</span><div class="chips" id="fWo" role="radiogroup" aria-labelledby="woLab"></div></div>
+    <div class="row2">
+      <div class="f"><label for="fKat" id="katLab">Box</label><select id="fKat"></select><input id="fKatNew" hidden placeholder="Name der neuen Box" autocomplete="off" style="margin-top:8px" aria-label="Neue Box"></div>
+      <div class="f"><label for="fAblauf">Haltbar bis</label><input id="fAblauf" type="month" placeholder="MM/JJJJ"></div>
+    </div>
+    <details class="more-d" id="moreD"><summary>Mehr Angaben: Für wen, Füllstand, Anbruch, Notiz</summary>
+    <div class="f"><span class="lab">Für wen</span><div class="pick" id="fPers"></div></div>
+    <div class="f"><span class="lab" id="mengeLab">Füllstand</span><div class="chips" id="fMenge" role="radiogroup" aria-labelledby="mengeLab"></div></div>
+    <details class="opn" id="opnD"><summary>Angebrochen? Haltbarkeit nach Anbruch</summary>
+      <div class="row2">
+        <div class="f"><label for="fAnbruch">Angebrochen am</label><input id="fAnbruch" type="date"></div>
+        <div class="f"><label for="fHalt">Danach haltbar</label><select id="fHalt"></select></div>
+      </div>
+      <p class="hint" style="margin:8px 0 0">Steht bei Säften, Tropfen und Salben oft auf der Packung. Es zählt das frühere Datum.</p>
+    </details>
+    <div class="f"><span class="lab" id="artLab">Packungsart</span><div class="chips" id="fArt" role="radiogroup" aria-labelledby="artLab"></div><p class="hint" style="margin:6px 0 0">Teilbar heißt: Ein Teil, z. B. ein Blister, kann in die Reiseapotheke.</p></div>
+    <div class="f" id="fAnteilW"><label for="fAnteil">Anteil dieser Packung</label><input id="fAnteil" autocomplete="off" placeholder="z. B. 1 Blister"></div>
+    <div class="f" style="margin-bottom:0"><label for="fNotiz">Notiz</label><input id="fNotiz" autocomplete="off" placeholder="z. B. im Kühlschrank lagern"></div>
+    </details>
+    <div class="fact"><button class="btn pri" type="submit">Speichern</button><button class="btn" type="button" id="saveMore">Speichern + nächste</button></div>
+    <div class="fact2"><button type="button" class="btn sm" id="splitBtn">Teil in Reiseapotheke</button><button type="button" class="btn sm" id="toShopBtn">Auf Einkaufsliste</button><button type="button" class="btn sm bad" id="delBtn">Löschen</button></div>
+  </form>
+</div>
+
+<div class="ov" id="conf" hidden>
+  <div class="cbox" role="alertdialog" aria-labelledby="confT"><p id="confT"></p><p class="hint" id="confH" hidden style="margin:10px 0 0"></p><div class="cact"><button class="btn sm" id="confNo" type="button">Abbrechen</button><button class="btn sm bad" id="confYes" type="button">Löschen</button></div></div>
+</div>
+
+<div class="ov" id="rev" hidden>
+  <div class="sheet" role="dialog" aria-labelledby="revT">
+    <div class="grab"></div>
+    <div class="shead"><h2 id="revT">Durchsehen</h2><button type="button" class="x" data-close="rev" aria-label="Schließen">×</button></div>
+    <p class="hint" id="revH" style="margin:0"></p>
+    <div id="revList"></div>
+    <div class="fact"><button class="btn" type="button" id="revAdd">+ Fehlt etwas?</button><button class="btn pri" type="button" id="revDone">Fertig</button></div>
+  </div>
+</div>
+
+<div class="ov" id="bulk" hidden>
+  <div class="sheet" role="dialog" aria-labelledby="bulkT">
+    <div class="grab"></div>
+    <div class="shead"><h2 id="bulkT">Mehrere auf einmal</h2><button type="button" class="x" data-close="bulk" aria-label="Schließen">×</button></div>
+    <div id="bS1" style="display:grid;gap:14px">
+      <p class="hint" style="margin:0">Legt mehrere Packungen nebeneinander, Namen nach oben. Das Ablaufdatum steht oft seitlich oder auf der Lasche – dafür einfach noch ein Foto machen. Am besten eine Box nach der anderen.</p>
+      <div class="f"><span class="lab">Wo liegen sie?</span><div class="chips" id="bWo"></div></div>
+      <div class="f"><label for="bBox" id="bBoxLab">Box</label><select id="bBox"></select></div>
+      <div class="bthumbs" id="bThumbs"></div>
+      <div class="fact"><button class="btn" type="button" id="bCam">Foto aufnehmen</button><button class="btn" type="button" id="bGal">Aus Galerie</button></div>
+      <button class="btn pri" type="button" id="bRead" disabled>Fotos auslesen</button>
+    </div>
+    <div id="bS2" hidden style="display:grid;gap:14px"><p id="bStat" class="hint busy" style="margin:0;color:var(--ink)"></p><button class="btn" type="button" id="bStop">Abbrechen</button></div>
+    <div id="bS3" hidden style="display:grid;gap:10px">
+      <p class="hint" id="bSum" style="margin:0"></p>
+      <div id="bRows"></div>
+      <div class="fact"><button class="btn" type="button" id="bBack">Mehr Fotos</button><button class="btn pri" type="button" id="bSave">Speichern</button></div>
+    </div>
+  </div>
+</div>
+
+<div class="ov" id="split" hidden>
+  <div class="sheet" role="dialog" aria-labelledby="spT">
+    <div class="grab"></div>
+    <div class="shead"><h2 id="spT">Teil in die Reiseapotheke</h2><button type="button" class="x" data-close="split" aria-label="Schließen">×</button></div>
+    <p class="hint" id="spH" style="margin:0"></p>
+    <div class="f"><span class="lab">Wie viel kommt mit?</span><div class="chips" id="spAmt"></div><input id="spOther" autocomplete="off" placeholder="Oder eigene Angabe, z. B. 6 Tabletten" style="margin-top:8px" aria-label="Eigene Angabe"></div>
+    <div class="f" id="spOrtW"><span class="lab">In welche Reiseapotheke?</span><div class="chips" id="spOrt"></div></div>
+    <div class="fact"><button class="btn" type="button" data-close="split">Abbrechen</button><button class="btn pri" type="button" id="spGo">Einpacken</button></div>
+  </div>
+</div>
+
+<div class="ov" id="chk" hidden>
+  <div class="sheet" role="dialog" aria-labelledby="chkT">
+    <div class="grab"></div>
+    <div class="shead"><h2 id="chkT"></h2><button type="button" class="x" data-close="chk" aria-label="Schließen">×</button></div>
+    <p class="hint" id="chkH" style="margin:0"></p>
+    <div id="chkList"></div>
+    <div class="verdict" id="chkV"></div>
+    <div class="fact"><button class="btn" type="button" id="chkShop">Auf Einkaufsliste</button><button class="btn pri" type="button" data-close="chk">Fertig</button></div>
+  </div>
+</div>
+
+<datalist id="names"></datalist>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+{
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const DEF_KATS=[['fieber','Fieber & Schmerzen'],['erkaeltung','Erkältung & Husten'],['magen','Magen & Darm'],['allergie','Allergie'],['haut','Wunden & Haut'],['augen','Augen & Ohren'],['verband','Verband & Pflaster'],['sonstiges','Sonstiges']].map(([id,name])=>({id,name}));
+const DEF_ORTE=[{id:'haus',name:'Hausapotheke',reise:false},{id:'reise',name:'Reiseapotheke',reise:true}];
+const DEF_PERS=[{id:'mama',name:'Mama',av:'frau'},{id:'papa',name:'Papa',av:'mann'},{id:'kind1',name:'Kind 1',av:'junge'},{id:'kind2',name:'Kind 2',av:'baby'}];
+const AVS=[['frau','Frau'],['mann','Mann'],['maedchen','Mädchen'],['junge','Junge'],['baby','Baby'],['oma','Oma'],['opa','Opa']];
+const MENGEN=['voll','an','fast','leer'];
+const MENGE={voll:'neu',an:'angebrochen',fast:'fast leer',leer:'leer'};
+const FORM_MENGEN=['voll','an','fast'];
+const TEIL_RE=/tabl|kaps|dragee|blister|lutsch|brause|pastill|zäpfchen|suppos/i;
+const HALT=[[0,'–'],[7,'1 Woche'],[14,'2 Wochen'],[28,'4 Wochen'],[42,'6 Wochen'],[84,'3 Monate'],[183,'6 Monate'],[365,'12 Monate']];
+const ST={ok:'Haltbar',soon:'Fast abgelaufen',exp:'Abgelaufen',none:'Kein Datum'};
+const STF=[['all','Alle'],['warn','Fast abgelaufen & abgelaufen'],['exp','Abgelaufen'],['low','Fast leer'],['none','Ohne Datum']];
+const pad=n=>String(n).padStart(2,'0');
+const fmtDay=d=>pad(d.getDate())+'.'+pad(d.getMonth()+1)+'.'+d.getFullYear();
+const fmtMon=d=>pad(d.getMonth()+1)+'/'+d.getFullYear();
+const norm=s=>String(s||'').toLowerCase().replace(/\s+/g,' ').trim();
+const uid=p=>p+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+
+/* Avatare */
+function avatar(st){
+  const skin='#f3cba8',dark='#3b2a20',grey='#cfc8bf',hair=st==='oma'||st==='opa'?grey:'#6e4b35';
+  const shirt={frau:'#d9a28c',mann:'#8c9e90',maedchen:'#e8b49c',junge:'#9dbaa7',baby:'#f1dcc7',oma:'#c6b2a2',opa:'#9caa9f'}[st]||'#b9c8be';
+  let back='',front='',over='',mouth='#3b2a20',head='<ellipse cx="32" cy="31" rx="12" ry="13" fill="'+skin+'"/>';
+  const glasses='<g fill="none" stroke="#6b5b4e" stroke-width="1.3"><circle cx="27.5" cy="30.5" r="3.6"/><circle cx="36.5" cy="30.5" r="3.6"/><path d="M31.1 30.5h1.8"/></g>';
+  if(st==='frau'){back=`<path d="M18 31c0-11 6-18 14-18s14 7 14 18v16H18z" fill="${hair}"/>`;front=`<path d="M20 28c1-8 7-12 12-12s11 4 12 12c-5-1-10-4-12-8-2 4-7 7-12 8z" fill="${hair}"/>`}
+  else if(st==='mann'){front=`<path d="M20 27c0-8 5-12 12-12s12 4 12 12c-2-3-5-5-12-5s-10 2-12 5z" fill="${hair}"/>`;over=`<path d="M20.5 32c0 9 5 14 11.5 14s11.5-5 11.5-14c-1 4-3 5.5-5 5.5-1.8-1.6-4-2-6.5-2s-4.7.4-6.5 2c-2 0-4-1.5-5-5.5z" fill="${hair}"/>`;mouth='#f6e3d4'}
+  else if(st==='maedchen'){back=[[20,27,7],[23,19,7],[32,15,8],[41,19,7],[44,27,7],[19,36,6],[45,36,6]].map(([x,y,r])=>`<circle cx="${x}" cy="${y}" r="${r}" fill="${hair}"/>`).join('');front=[[26,20,5],[32,18.5,5],[38,20,5]].map(([x,y,r])=>`<circle cx="${x}" cy="${y}" r="${r}" fill="${hair}"/>`).join('')}
+  else if(st==='junge'){front=`<path d="M20 28c0-9 6-13 12-13 7 0 12 4 12 12-3-3-6-4-9-4l-3 3-2-3c-4 0-7 2-10 5z" fill="${hair}"/>`}
+  else if(st==='baby'){head=`<circle cx="32" cy="32" r="13.5" fill="${skin}"/>`;front=`<path d="M30 19.5c-1.5-3 2-5 4-3" stroke="${hair}" stroke-width="2" fill="none" stroke-linecap="round"/><circle cx="25" cy="36" r="2.4" fill="#f0a39b" opacity=".55"/><circle cx="39" cy="36" r="2.4" fill="#f0a39b" opacity=".55"/>`}
+  else if(st==='oma'){back=`<circle cx="32" cy="14" r="6" fill="${hair}"/>`;front=`<path d="M19.5 31c0-10 6-16 12.5-16s12.5 6 12.5 16c-3-5-7-8-12.5-8s-9.5 3-12.5 8z" fill="${hair}"/>`;over=glasses}
+  else if(st==='opa'){front=`<ellipse cx="20.5" cy="29" rx="3" ry="6" fill="${hair}"/><ellipse cx="43.5" cy="29" rx="3" ry="6" fill="${hair}"/>`;over=glasses+`<path d="M27 36.2c2-1.6 3.5-1 5-.2 1.5-.8 3-1.4 5 .2-2 1.8-8 1.8-10 0z" fill="${hair}"/>`}
+  return `<svg viewBox="0 0 64 64" aria-hidden="true">${back}<path d="M11 66c2-12 10-17 21-17s19 5 21 17z" fill="${shirt}"/><rect x="28" y="41" width="8" height="9" rx="3" fill="${skin}"/>${head}${front}<circle cx="27.5" cy="30.5" r="1.4" fill="${dark}"/><circle cx="36.5" cy="30.5" r="1.4" fill="${dark}"/>${st==='opa'?'':`<path d="M28.3 36.2q3.7 2.8 7.4 0" stroke="${mouth}" stroke-width="1.5" fill="none" stroke-linecap="round"/>`}${over}</svg>`;
+}
+const avHTML=st=>`<i class="avw">${avatar(st)}</i>`;
+const famHTML=()=>`<i class="avw allav">${['frau','mann','maedchen','baby'].map(a=>`<i>${avatar(a)}</i>`).join('')}</i>`;
+
+/* Kategorie-Icons */
+const KIC={fieber:'<path d="M10 14V5a2 2 0 0 1 4 0v9a4 4 0 1 1-4 0z"/><path d="M12 9v7"/>',erkaeltung:'<path d="M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11z"/>',magen:'<path d="M14.5 3.5l6 6-11 11-6-6z"/><path d="M9 9l6 6"/>',allergie:'<circle cx="12" cy="9" r="2.4"/><path d="M12 6.6c0-2.5 2.8-3.4 3.8-1.6s-.6 3.7-1.5 4M9.7 9.9c-2.4.8-4.2-1.4-2.9-3s3.4-.5 4.3.8M14.3 9.9c2.4.8 4.2-1.4 2.9-3M12 11.4V21M12 17c-2.2 0-3.6-1.2-4.2-3M12 18.5c2.2 0 3.6-1.2 4.2-3"/>',haut:'<rect x="2.5" y="8.5" width="19" height="7" rx="3.5" transform="rotate(-45 12 12)"/><path d="M10.6 10.6h.01M13.4 13.4h.01M13.4 10.6h.01M10.6 13.4h.01"/>',augen:'<path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.8"/>',verband:'<rect x="3" y="6.5" width="18" height="13.5" rx="3"/><path d="M9 6.5V4h6v2.5M12 10v6.5M8.8 13.2h6.4"/>',sonstiges:'<circle cx="6" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="18" cy="12" r="1.4"/>'};
+const kIcon=id=>`<svg class="i" viewBox="0 0 24 24">${KIC[id]||KIC.magen}</svg>`;
+
+/* Daten */
+function cleanCfg(d){
+  d=d||{};
+  const ro=Array.isArray(d.orte)?d.orte.filter(x=>x&&typeof x.id==='string'&&x.id&&x.id!=='haus'&&(x.reise===true||(x.reise===undefined&&x.id==='reise'))).map(x=>({id:x.id,name:String(x.name||'Reiseapotheke').slice(0,60),reise:true})):DEF_ORTE.filter(x=>x.reise).map(x=>({...x}));
+  const o=[{id:'haus',name:'Hausapotheke',reise:false},...ro];
+  const k=Array.isArray(d.kats)?d.kats.filter(x=>x&&typeof x.id==='string'&&x.id).map(x=>({id:x.id,name:String(x.name||'Kategorie').slice(0,60)})):[];
+  const p=Array.isArray(d.pers)?d.pers.filter(x=>x&&typeof x.id==='string'&&x.id).map(x=>({id:x.id,name:String(x.name||'Person').slice(0,40),av:AVS.some(a=>a[0]===x.av)?x.av:'frau'})):null;
+  const s=Array.isArray(d.soll)?d.soll.filter(x=>x&&x.id&&x.name).map(x=>({id:String(x.id),ort:ro.some(r=>r.id===x.ort)?String(x.ort):'haus',kat:String(x.kat||''),name:String(x.name).slice(0,120),min:Math.max(1,Math.min(20,parseInt(x.min,10)||1))})):[];
+  return {orte:o,kats:k.length?k:DEF_KATS.map(x=>({...x})),pers:p||DEF_PERS.map(x=>({...x})),soll:s,warn:[1,2,3,6].includes(Number(d.warn))?Number(d.warn):3,checks:Object.fromEntries(Object.entries(d.checks&&typeof d.checks==='object'?d.checks:{}).filter(([k,v])=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)).slice(0,80))};
+}
+function clean(id,d){
+  d=d||{};
+  return {id,name:String(d.name||'').slice(0,120),details:String(d.details||'').slice(0,160),kat:String(d.kat||'').slice(0,80),
+    pers:Array.isArray(d.pers)?d.pers.filter(x=>typeof x==='string').slice(0,20):[],ort:String(d.ort||''),
+    ablauf:/^\d{4}-\d{2}$/.test(d.ablauf)?d.ablauf:'',menge:MENGEN.includes(d.menge)?d.menge:'voll',
+    anbruch:/^\d{4}-\d{2}-\d{2}$/.test(d.anbruch)?d.anbruch:'',haltbarT:Number(d.haltbarT)>0?Number(d.haltbarT):0,
+    notiz:String(d.notiz||'').slice(0,300),zweck:String(d.zweck||'').slice(0,200),dosis:String(d.dosis||'').slice(0,200),
+    teilbar:typeof d.teilbar==='boolean'?d.teilbar:null,gruppe:String(d.gruppe||'').slice(0,60),anteil:String(d.anteil||'').slice(0,40)};
+}
+
+let formTeil=null,formOrt='haus',sampler=null,imgMax=0,scanCtl=null,scanImgs=[],scanUrls=[],camMode='new';
+let db=null,dl=null,meds=[],shop=[],cfg=cleanCfg(null),timedOut=false,editId=null,tab='uebersicht',formPers=new Set(),formMenge='voll';
+const loaded={m:false,s:false,c:false};
+const F={q:'',seg:'haus',ort:'all',kat:'all',st:'all',pers:'all',sort:'date'};
+
+/* Datum & Status */
+function eom(ym){const m=/^(\d{4})-(\d{2})$/.exec(ym||'');return m?new Date(+m[1],+m[2],0,23,59,59):null}
+function eff(p){
+  let d=eom(p.ablauf),src='pack';
+  if(p.anbruch&&p.haltbarT){const a=new Date(p.anbruch+'T23:59:59');if(!isNaN(a)){a.setDate(a.getDate()+p.haltbarT);if(!d||a<d){d=a;src='open'}}}
+  return {d,src};
+}
+function stat(p){const {d}=eff(p);if(!d)return 'none';const n=new Date();if(d<n)return 'exp';const w=new Date();w.setMonth(w.getMonth()+cfg.warn);return d<=w?'soon':'ok'}
+function dateTxt(p){const {d,src}=eff(p);if(!d)return '';return src==='open'?fmtDay(d):fmtMon(d)}
+function statTxt(p){
+  const s=stat(p),t=dateTxt(p),open=eff(p).src==='open';
+  if(s==='none')return 'Kein Ablaufdatum';
+  if(s==='exp')return (open?'Nach Anbruch abgelaufen (':'Abgelaufen (')+t+')';
+  if(s==='soon')return 'Fast abgelaufen ('+t+')';
+  return (open?'Offen, haltbar bis ':'Haltbar bis ')+t;
+}
+function parseMonth(s){
+  s=(s||'').trim();if(!s)return '';
+  let m=/^(\d{4})-(\d{1,2})$/.exec(s);if(m&&+m[2]>=1&&+m[2]<=12)return m[1]+'-'+pad(+m[2]);
+  m=/^(\d{1,2})\s*[./-]\s*(\d{2}|\d{4})$/.exec(s);
+  if(m&&+m[1]>=1&&+m[1]<=12)return (m[2].length===2?'20'+m[2]:m[2])+'-'+pad(+m[1]);
+  return null;
+}
+const ortOf=id=>cfg.orte.find(x=>x.id===id);
+const ortName=id=>{const o=ortOf(id);return o?o.name:'Hausapotheke'};
+const reiseOrt=id=>{const o=ortOf(id);return !!(o&&o.reise)};
+const isReise=p=>reiseOrt(p.ort);
+const homeKey=id=>reiseOrt(id)?id:'haus';
+const boxName=k=>'Box '+katName(k);
+const placeOf=(ort,kat)=>reiseOrt(ort)?ortName(ort):boxName(kat);
+const katId=k=>{if(!k)return '';const a=cfg.kats.find(x=>x.id===k)||cfg.kats.find(x=>norm(x.name)===norm(k));return a?a.id:''};
+const katName=k=>{const a=cfg.kats.find(x=>x.id===katId(k));return a?a.name:'Ohne Kategorie'};
+const persOf=p=>p.pers.map(id=>cfg.pers.find(x=>x.id===id)).filter(Boolean);
+const persTxt=p=>{const a=persOf(p);return a.length?a.map(x=>x.name).join(', '):'Alle'};
+const tkey=p=>{const d=eff(p).d;return d?d.getTime():9e15};
+const byDate=(a,b)=>tkey(a)-tkey(b)||a.name.localeCompare(b.name,'de');
+const byName=(a,b)=>a.name.localeCompare(b.name,'de');
+
+/* Einkauf */
+const same=(a,b)=>{a=norm(a);b=norm(b);return !!a&&!!b&&(a.includes(b)||b.includes(a))};
+function have(s){return meds.filter(p=>homeKey(p.ort)===s.ort&&same(p.name,s.name)&&stat(p)!=='exp'&&p.menge!=='leer').length}
+const isTeilbar=p=>p.teilbar===true||(p.teilbar!==false&&TEIL_RE.test((p.name||'')+' '+(p.details||'')));
+const sameProd=(a,b)=>a.id!==b.id&&((!!a.gruppe&&a.gruppe===b.gruppe)||norm(a.name)===norm(b.name));
+const sibs=p=>meds.filter(q=>sameProd(p,q));
+const sibsLoose=p=>meds.filter(q=>q.id!==p.id&&(sameProd(p,q)||same(p.name,q.name)));
+const usable=q=>stat(q)!=='exp'&&(q.menge==='voll'||q.menge==='an');
+const restTxt=q=>placeOf(q.ort,q.kat)+(q.anteil?' ('+q.anteil+')':'')+': '+MENGE[q.menge];
+function shopCalc(){
+  const buy=[],watch=[];
+  for(const p of meds){
+    const s=stat(p);let why='';
+    if(s==='exp')why=eff(p).src==='open'?'nach Anbruch abgelaufen':'abgelaufen';
+    else if(p.menge==='leer')why='leer';
+    else if(p.menge==='fast')why='fast leer';
+    if(!why)continue;
+    const o={pack:p.id,name:p.name,ort:homeKey(p.ort),kat:p.kat,why,exp:s==='exp'||p.menge==='leer'};
+    const ok=sibs(p).filter(usable);
+    if(ok.length){o.rest=ok;if(reiseOrt(o.ort)){const sp=ok.filter(q=>!isReise(q)).sort((a,b)=>tkey(b)-tkey(a))[0];if(sp)o.spare=sp}watch.push(o)}else buy.push(o);
+  }
+  for(const s of cfg.soll){
+    const h=have(s);
+    if(h>=s.min||buy.concat(watch).some(o=>o.ort===s.ort&&same(o.name,s.name)))continue;
+    const o={soll:s.id,name:s.name,ort:s.ort,kat:s.kat,why:(reiseOrt(s.ort)?'fehlt laut Packliste':'fehlt im Vorrat')+(s.min>1?' ('+h+' von '+s.min+')':'')};
+    if(reiseOrt(s.ort)){const sp=spareFor(s.name);if(sp){o.spare=sp;o.rest=[sp];watch.push(o);continue}}
+    buy.push(o);
+  }
+  const srt=(a,b)=>placeOf(a.ort,a.kat).localeCompare(placeOf(b.ort,b.kat),'de')||a.name.localeCompare(b.name,'de');
+  return {buy:buy.sort(srt),watch:watch.sort(srt)};
+}
+function autoShop(){return shopCalc().buy}
+
+/* Reiseapotheke */
+const reiseOrte=()=>cfg.orte.filter(o=>o.reise);
+function spareFor(name){return meds.filter(p=>!isReise(p)&&same(p.name,name)&&usable(p)).sort((a,b)=>tkey(b)-tkey(a))[0]||null}
+function kitRows(){
+  const ro=reiseOrte().map(o=>o.id),rows=[];
+  for(const s of cfg.soll.filter(s=>ro.includes(s.ort))){
+    const h=have(s),ok=h>=s.min;
+    const old=meds.find(p=>p.ort===s.ort&&same(p.name,s.name)&&(stat(p)==='exp'||p.menge==='leer'));
+    rows.push({name:s.name,ort:s.ort,ok,txt:ok?(s.min>1?h+' von '+s.min+' gepackt':'gepackt'):(old?(old.menge==='leer'?'leer':'abgelaufen'):'fehlt')+(s.min>1?' · '+h+' von '+s.min:''),spare:ok?null:spareFor(s.name),old:old?old.id:''});
+  }
+  for(const p of meds.filter(p=>ro.includes(p.ort))){
+    const st=stat(p);if(st!=='exp'&&p.menge!=='leer')continue;
+    if(rows.some(r=>r.ort===p.ort&&same(r.name,p.name)))continue;
+    rows.push({name:p.name,ort:p.ort,ok:false,txt:st==='exp'?'abgelaufen':'leer',spare:spareFor(p.name),old:p.id});
+  }
+  return rows.sort((a,b)=>a.ok-b.ok);
+}
+let kitOpen=false;
+const ICK='<svg class="i" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',IMISS='<svg class="i" viewBox="0 0 24 24"><path d="M12 6.5v7M12 17.5h.01"/></svg>';
+function renderKit(){
+  const el=$('#kit');
+  if(F.seg!=='reise'){el.innerHTML='';return}
+  const ro=reiseOrte();
+  if(!ro.length){el.innerHTML='<div class="khead"><div><b>Keine Reiseapotheke</b><small>Legt unter „Verwalten → Reiseapotheke“ eine an.</small></div></div>';return}
+  const rows=kitRows(),miss=rows.filter(r=>!r.ok).length,n=meds.filter(isReise).length,soon=meds.filter(p=>isReise(p)&&stat(p)==='soon').length;
+  const hasList=cfg.soll.some(s=>ro.some(o=>o.id===s.ort)),multi=ro.length>1;
+  const st=miss?`<span class="kst bad">${miss} ${miss===1?'Punkt':'Punkte'} offen</span>`:soon?`<span class="kst warn">${soon} fast abgelaufen</span>`:hasList?'<span class="kst">Vollständig</span>':'';
+  el.innerHTML=`<div class="khead"><div><b>${multi?'Reiseapotheken':esc(ro[0].name)}</b><small>Immer gepackt · ${n} ${n===1?'Packung':'Packungen'}</small></div>${st}</div>`
+   +(rows.length?`<div class="krows">${rows.filter(r=>!r.ok||kitOpen||rows.length<=5).map(r=>`<div class="krow"><span class="kchk ${r.ok?'':'miss'}">${r.ok?ICK:IMISS}</span><span class="kname">${esc(r.name)}<small>${esc(r.txt)}${multi?' · '+esc(ortName(r.ort)):''}${!r.ok&&!r.spare?' · steht auf der Einkaufsliste':''}</small></span>${r.spare?`<button class="btn sm pri" type="button" data-move="${esc(r.spare.id)}" data-to="${esc(r.ort)}" data-old="${esc(r.old)}">Aus ${esc(placeOf(r.spare.ort,r.spare.kat))} nachfüllen</button>`:''}</div>`).join('')}${rows.length>5&&rows.some(r=>r.ok)?`<div class="krow"><span class="kchk">${ICK}</span><button class="klink" style="margin:0" type="button" data-kitall>${kitOpen?'Gepackte ausblenden':rows.filter(r=>r.ok).length+' gepackt – anzeigen'}</button></div>`:''}</div>`:'')
+   +(hasList?'':`<p class="hint" style="margin:10px 0 8px">Noch keine Packliste. Mit der Vorlage startet ihr mit einer typischen Familien-Reiseapotheke und passt sie an.</p><button class="btn pri sm" type="button" data-tpl="${esc(ro[0].id)}">Vorlage übernehmen</button>`)
+   +`<div style="display:flex;gap:18px;flex-wrap:wrap"><button class="klink" type="button" data-packlist>${hasList?'Packliste bearbeiten':'Packliste selbst anlegen'} →</button>${n?ro.map(o=>`<button class="klink" type="button" data-rev="o:${esc(o.id)}">${multi?esc(o.name)+' durchsehen':'Durchsehen'}${cfg.checks['o:'+o.id]?' (zuletzt '+esc(fmtISO(cfg.checks['o:'+o.id]))+')':''} →</button>`).join(''):''}</div>`;
+}
+async function moveTo(id,to,oldId){
+  const p=meds.find(m=>m.id===id);if(!p||!ortOf(to))return;
+  if(isTeilbar(p)&&!isReise(p)){openSplit(p,to,oldId);return}
+  const old=oldId?meds.find(m=>m.id===oldId):null;
+  if(!await ask('„'+p.name+'“ aus '+placeOf(p.ort,p.kat)+' in die '+ortName(to)+' packen?'+(old?' Die '+(old.menge==='leer'?'leere':'abgelaufene')+' Packung dort wird aus der Liste entfernt.':''),'Umpacken'))return;
+  const {id:_,...rest}=p;
+  await putMed(id,{...rest,ort:to,geaendert:new Date().toISOString()});
+  if(old&&old.id!==id)await delMed(old.id);
+  toast('Umgepackt');
+}
+
+/* UI-Helfer */
+let toastT;
+function toast(t){const el=$('#toast');el.textContent=t;el.classList.remove('act');el.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>el.classList.remove('show'),2800)}
+function banner(t){const b=$('#banner');b.textContent=t||'';b.hidden=!t}
+function toastUndo(t,fn){
+  const el=$('#toast');el.textContent=t;const b=document.createElement('button');b.type='button';b.className='undo';b.textContent='Rückgängig';
+  b.onclick=()=>{el.classList.remove('show','act');clearTimeout(toastT);fn()};el.append(b);el.classList.add('show','act');clearTimeout(toastT);toastT=setTimeout(()=>el.classList.remove('show','act'),5500);
+}
+const todayISO=()=>{const d=new Date();return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())};
+const ENTSORG='Abgelaufene Medikamente gehören in den meisten Gemeinden in den Restmüll – nie in Toilette oder Waschbecken. Viele Apotheken nehmen sie auch zurück. Was bei euch gilt: <a href="https://arzneimittelentsorgung.de" target="_blank" rel="noopener">arzneimittelentsorgung.de</a>';
+function ask(t,yes,hint){return new Promise(r=>{
+  $('#confH').innerHTML=hint||'';$('#confH').hidden=!hint;
+  $('#confT').textContent=t;$('#confYes').textContent=yes||'Löschen';$('#conf').hidden=false;$('#confNo').focus();
+  const done=v=>{$('#conf').hidden=true;$('#confYes').onclick=null;$('#confNo').onclick=null;r(v)};
+  $('#confYes').onclick=()=>done(true);$('#confNo').onclick=()=>done(false);
+})}
+function fail(e){const c=e&&e.code;toast(c==='quota_exceeded'?'Speicher voll – bitte alte Einträge löschen.':c==='invalid_argument'?'Speichern nicht erlaubt – evtl. nur Leserechte.':'Speichern fehlgeschlagen. Bitte nochmal versuchen.')}
+function openOv(id){$('#'+id).hidden=false;document.body.style.overflow='hidden'}
+function closeOv(id){$('#'+id).hidden=true;if(['sheet','filt','rev','bulk','split','chk'].every(k=>$('#'+k).hidden))document.body.style.overflow=''}
+const askToss=p=>ask('„'+p.name+'“ entsorgen und aus der Liste nehmen?','Entsorgt',ENTSORG);
+const NEXT={voll:'an',an:'fast',fast:'used',leer:'used'};
+async function quick(id,act){
+  const p=meds.find(m=>m.id===id);if(!p)return;
+  const {id:_,...prev}=p;
+  if(act==='toss'){if(!await askToss(p))return;await delMed(id);toastUndo('„'+p.name+'“ entfernt',()=>putMed(id,prev));return}
+  if(act==='split'){openSplit(p,null,'');return}
+  const nm=NEXT[p.menge];if(!nm)return;
+  if(nm==='used'){await delMed(id);toastUndo('„'+p.name+'“ aufgebraucht',()=>putMed(id,prev));openChk(p,'used');return}
+  const data={...prev,menge:nm,geaendert:new Date().toISOString()};
+  if(nm==='an'&&!p.anbruch)data.anbruch=todayISO();
+  await putMed(id,data);
+  toastUndo(p.name+': '+MENGE[nm],()=>putMed(id,prev));
+  if(nm==='fast'&&sibsLoose(p).length)openChk(p,'fast');
+}
+
+/* Schreiben */
+async function putMed(id,data){
+  if(!db){const nid=id||uid('l');const rec=clean(nid,data);const i=meds.findIndex(m=>m.id===nid);if(i>=0)meds[i]=rec;else meds.push(rec);render();return true}
+  try{const ref=id?db.doc('meds/'+id):db.collection('meds').doc();await ref.set(data);return true}catch(e){fail(e);return false}
+}
+async function delMed(id){
+  if(!db){meds=meds.filter(m=>m.id!==id);render();return}
+  try{await db.doc('meds/'+id).delete()}catch(e){fail(e)}
+}
+async function putShop(id,data,merge){
+  if(!db){const i=shop.findIndex(x=>x.id===id);if(i>=0)shop[i]={...shop[i],...data};else shop.push({id:id||uid('l'),...data});render();return}
+  try{if(id&&merge)await db.doc('shop/'+id).update(data);else await (id?db.doc('shop/'+id):db.collection('shop').doc()).set(data)}catch(e){fail(e)}
+}
+async function delShop(id){
+  if(!db){shop=shop.filter(x=>x.id!==id);render();return}
+  try{await db.doc('shop/'+id).delete()}catch(e){fail(e)}
+}
+let cfgQ=Promise.resolve();
+function saveCfg(){
+  render(true);
+  if(!db)return;
+  const snap=JSON.parse(JSON.stringify(cfg));
+  cfgQ=cfgQ.then(()=>db.doc('config/main').set(snap)).catch(fail);
+}
+
+/* Übersicht */
+function inSeg(p){return F.seg==='alle'||(F.seg==='reise')===isReise(p)}
+function visible(p){
+  if(!inSeg(p))return false;
+  if(F.ort!=='all'&&p.ort!==F.ort)return false;
+  if(F.kat!=='all'&&katId(p.kat)!==F.kat)return false;
+  if(F.seg!=='reise'&&F.pers!=='all'&&p.pers.length&&!p.pers.includes(F.pers))return false;
+  const s=stat(p);
+  if(F.st==='low'){if(p.menge!=='fast'&&p.menge!=='leer')return false}
+  else if(F.st==='warn'){if(s!=='soon'&&s!=='exp')return false}
+  else if(F.st!=='all'&&s!==F.st)return false;
+  if(F.q){const h=norm([p.name,p.zweck,p.dosis,p.details,katName(p.kat),p.notiz,persTxt(p),placeOf(p.ort,p.kat)].join(' '));if(!norm(F.q).split(' ').every(w=>h.includes(w)))return false}
+  return true;
+}
+function card(p){
+  const s=stat(p),ps=persOf(p);
+  const sub=[p.details,placeOf(p.ort,p.kat)].filter(Boolean).map(esc).join(' · ');
+  const people=ps.length?ps.map(x=>`<span class="pchip">${avHTML(x.av)}${esc(x.name)}</span>`).join(''):`<span class="tag">Ganze Familie</span>`;
+  const mt=p.menge==='voll'?'':`<span class="tag ${p.menge==='leer'?'bad':p.menge==='fast'?'warn':''}">${MENGE[p.menge]}</span>`;
+  const parts=!isReise(p)&&p.gruppe?meds.filter(q=>q.id!==p.id&&q.gruppe===p.gruppe&&isReise(q)):[];
+  const home=isReise(p)&&p.gruppe?meds.find(q=>q.id!==p.id&&q.gruppe===p.gruppe&&!isReise(q)):null;
+  const pt=(p.anteil?`<span class="tag">Teil: ${esc(p.anteil)}</span>`:'')+parts.map(q=>`<span class="tag">${esc(q.anteil||'Teil')} in der ${esc(ortName(q.ort))}</span>`).join('')+(home?`<span class="tag">Rest in ${esc(placeOf(home.ort,home.kat))}</span>`:'');
+  const nx=NEXT[p.menge];
+  const qa=(nx?`<button type="button" data-qa="next" data-id="${esc(p.id)}">${nx==='an'?'Angebrochen':nx==='fast'?'Fast leer':'Aufgebraucht'}</button>`:'')
+    +(!isReise(p)&&isTeilbar(p)&&reiseOrte().length&&s!=='exp'?`<button type="button" data-qa="split" data-id="${esc(p.id)}">Teil in Reise</button>`:'')
+    +(s==='exp'||s==='soon'?`<button type="button" class="bad" data-qa="toss" data-id="${esc(p.id)}">Entsorgt</button>`:'');
+  return `<div class="card"><button class="cmain" data-id="${esc(p.id)}" type="button"><span class="ctitle">${esc(p.name)}</span>${p.zweck||p.dosis?`<span class="cuse"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.6h.01"/></svg><span>${p.zweck?`<span class="ul"><b>Wofür:</b> ${esc(p.zweck)}</span>`:''}${p.dosis?`<span class="ul"><b>Wie viel:</b> ${esc(p.dosis)}</span>`:''}</span></span>`:''}<span class="csub">${sub}</span><span class="ctags">${people}${isReise(p)?`<span class="tag">${esc(katName(p.kat))}</span>`:''}${pt}${mt}</span><span class="cstat ${s==='exp'?'exp':''}"><i class="dot ${s}"></i>${esc(statTxt(p))}</span></button><div class="qa">${qa}</div></div>`;
+}
+function renderTop(){
+  let soon=0,exp=0;meds.forEach(p=>{const s=stat(p);if(s==='soon')soon++;if(s==='exp')exp++});
+  $('#bellBadge').textContent=soon+exp?String(soon+exp):'';
+  const pool=F.seg==='alle'?meds:meds.filter(p=>(F.seg==='reise')===isReise(p));
+  let ps=0,pe=0;pool.forEach(p=>{const s=stat(p);if(s==='soon')ps++;if(s==='exp')pe++});
+  const where=F.seg==='reise'?'in der Reiseapotheke':F.seg==='haus'?'zuhause':'insgesamt';
+  $('#sum').innerHTML=!meds.length?'Euer Bestand – zuhause und unterwegs':(pe||ps)?[pe?`<b>${pe} abgelaufen</b>`:'',ps?`<b>${ps}</b> fast abgelaufen`:''].filter(Boolean).join(' · ')+` · ${pool.length} ${pool.length===1?'Packung':'Packungen'} ${where}`:`Alles haltbar · ${pool.length} ${pool.length===1?'Packung':'Packungen'} ${where}`;
+  const n=autoShop().length+shop.filter(x=>!x.done).length;
+  $('#shopBadge').textContent=n?String(n):'';
+}
+function renderOverview(){
+  document.querySelectorAll('#segm [data-seg]').forEach(b=>b.classList.toggle('on',b.dataset.seg===F.seg));
+  $('#people').innerHTML=`<button class="person ${F.pers==='all'?'on':''}" data-p="all" type="button">${famHTML()}<span>Alle</span></button>`+cfg.pers.map(x=>`<button class="person ${F.pers===x.id?'on':''}" data-p="${esc(x.id)}" type="button">${avHTML(x.av)}<span>${esc(x.name)}</span></button>`).join('');
+  $('#people').hidden=F.seg==='reise'||!cfg.pers.length;
+  renderKit();
+  const inS=p=>F.seg==='alle'||(F.seg==='reise')===isReise(p);
+  const cnt=id=>meds.filter(p=>inS(p)&&katId(p.kat)===id).length;
+  const kl=cfg.kats.filter(k=>F.seg==='haus'||cnt(k.id)||F.kat===k.id);
+  $('#boxChips').innerHTML=`<button class="chip ${F.kat==='all'?'on':''}" data-bk="all" type="button">${F.seg==='haus'?'Alle Boxen':'Alle'}</button>`+kl.map(k=>`<button class="chip ${F.kat===k.id?'on':''}" data-bk="${esc(k.id)}" type="button">${kIcon(k.id)}${esc(k.name)}<small>${cnt(k.id)}</small></button>`).join('');
+  const act=[];
+  if(F.seg==='alle')act.push(['seg','Haus- und Reiseapotheke']);
+  if(F.ort!=='all')act.push(['ort',ortName(F.ort)]);
+  if(F.st!=='all')act.push(['st',STF.find(x=>x[0]===F.st)[1]]);
+  $('#actf').innerHTML=act.map(([k,t])=>`<button type="button" data-clr="${k}">${esc(t)} ×</button>`).join('');
+  $('#fdot').hidden=!act.length&&F.sort==='date';
+  const L=$('#list');
+  if(db&&!loaded.m&&!timedOut){L.innerHTML='<p class="empty">Lade Bestand …</p>';return}
+  if(!meds.length){L.innerHTML='<div class="empty big"><h2>Noch leer</h2><p>Tragt eure erste Packung ein. Name, Box und „Haltbar bis“ reichen für den Anfang.</p><div class="bigact">'+(sampler&&imgMax?'<button class="btn pri" data-bulk type="button">Mehrere Packungen fotografieren</button><button class="btn" data-add type="button">Einzeln eintragen</button>':'<button class="btn pri" data-add type="button">Erste Packung eintragen</button>')+'</div></div>';return}
+  const vis=meds.filter(visible).sort(F.sort==='name'?byName:byDate);
+  let other='';
+  if(F.seg!=='alle'&&(F.q||F.kat!=='all'||F.pers!=='all'||F.st!=='all')){
+    const seg=F.seg;F.seg=seg==='haus'?'reise':'haus';const ort=F.ort;F.ort='all';
+    const n=meds.filter(visible).length;F.seg=seg;F.ort=ort;
+    if(n)other=`<button class="more" type="button" data-seg-go="${seg==='haus'?'reise':'haus'}">Auch in der ${seg==='haus'?'Reiseapotheke':'Hausapotheke'}: ${n} – anzeigen</button>`;
+  }
+  const revBtn=F.seg==='haus'&&F.kat!=='all'&&vis.length?`<button class="more" type="button" data-rev="k:${esc(F.kat)}">${esc(boxName(F.kat))} durchsehen${cfg.checks['k:'+F.kat]?' · zuletzt '+esc(fmtISO(cfg.checks['k:'+F.kat])):''}</button>`:'';
+  L.innerHTML=revBtn+(vis.length?vis.map(card).join(''):`<p class="empty">${F.seg==='reise'&&!meds.some(isReise)?'Die Reiseapotheke ist noch leer.':'Nichts gefunden.'}</p>`)+other;
+}
+function renderFilter(){
+  const ch=(attr,v,t,on)=>`<button class="chip ${on?'on':''}" data-${attr}="${esc(v)}" type="button">${esc(t)}</button>`;
+  const orte=reiseOrte();
+  $('#fcOrtW').hidden=!(F.seg!=='haus'&&orte.length>1);
+  $('#fcOrt').innerHTML=ch('fo','all','Alle',F.ort==='all')+orte.map(o=>ch('fo',o.id,o.name,F.ort===o.id)).join('');
+  $('#fcKat').innerHTML=ch('fk','all','Alle',F.kat==='all')+cfg.kats.map(k=>ch('fk',k.id,k.name,F.kat===k.id)).join('');
+  $('#fcSt').innerHTML=STF.map(([k,t])=>ch('fs',k,t,F.st===k)).join('');
+  $('#fcSort').innerHTML=ch('fso','date','Ablaufdatum',F.sort==='date')+ch('fso','name','Name',F.sort==='name');
+}
+
+/* Kategorien */
+function renderKats(){
+  const lc=cfg.checks.haus;$('#lastCheck').textContent=lc?'Zuletzt am '+fmtISO(lc)+'. Am besten zweimal im Jahr.':'Box für Box: Was ist noch da, was ist angebrochen, was kann weg? Am besten zweimal im Jahr.';
+  $('#kgrid').innerHTML=cfg.kats.map(k=>{
+    const all=meds.filter(p=>katId(p.kat)===k.id),ps=all.filter(p=>!isReise(p)),r=all.length-ps.length,soon=ps.filter(p=>stat(p)==='soon').length,exp=ps.filter(p=>stat(p)==='exp').length;
+    return `<button class="ktile" data-kat="${esc(k.id)}" type="button"><span class="kic">${kIcon(k.id)}</span><span><b>${esc(k.name)}</b><small>${ps.length} ${ps.length===1?'Packung':'Packungen'}${r?' · '+r+' in der Reise':''}</small>${exp?`<em class="bad">${exp} abgelaufen</em>`:soon?`<em>${soon} bald ab</em>`:''}</span></button>`;
+  }).join('');
+  if(!editingIn('#v-kategorien'))$('#katList').innerHTML=cfg.kats.map(k=>`<div class="prow"><span class="kic" style="width:40px;height:40px">${kIcon(k.id)}</span><input class="grow" value="${esc(k.name)}" data-rkat="${esc(k.id)}" aria-label="Name der Box"><button class="x" type="button" data-dkat="${esc(k.id)}" aria-label="Löschen">×</button></div>`).join('');
+}
+
+/* Einkauf */
+function renderShop(){
+  const sc=shopCalc(),a=sc.buy,wl=sc.watch;
+  const row=o=>`<li class="srow"><div class="sinfo"><b>${esc(o.name)}</b><span>${esc(o.why)} · ${esc(placeOf(o.ort,o.kat))}${o.spare?' · zuhause in '+esc(placeOf(o.spare.ort,o.spare.kat))+' vorhanden':''}</span></div><div class="racts">${o.spare?`<button class="btn sm pri" type="button" data-move="${esc(o.spare.id)}" data-to="${esc(o.ort)}" data-old="${esc(o.pack||'')}">Nachfüllen</button>`:''}<button class="btn sm ${o.spare?'':'pri'}" type="button" data-buy="${o.pack?'p:'+esc(o.pack):'s:'+esc(o.soll)}">Gekauft</button>${o.exp?`<button class="btn sm" type="button" data-toss="${esc(o.pack)}">Entsorgt</button>`:''}</div></li>`;
+  const ah=a.filter(o=>!reiseOrt(o.ort)),ar=a.filter(o=>reiseOrt(o.ort));
+  const wrow=o=>`<li class="srow"><div class="sinfo"><b>${esc(o.name)}</b><span>${esc(o.why)} · ${esc(placeOf(o.ort,o.kat))}</span><span>Noch da: ${esc(o.rest.map(restTxt).join(' · '))}</span></div><div class="racts">${o.spare?`<button class="btn sm pri" type="button" data-move="${esc(o.spare.id)}" data-to="${esc(o.ort)}" data-old="${esc(o.pack||'')}">Nachfüllen</button>`:''}<button class="btn sm" type="button" data-wbuy="${esc(o.name)}">Doch kaufen</button>${o.exp?`<button class="btn sm" type="button" data-toss="${esc(o.pack)}">Entsorgt</button>`:''}</div></li>`;
+  $('#autoList').innerHTML=(a.length?(ah.length?'<li class="grph">Hausapotheke</li>'+ah.map(row).join(''):'')+(ar.length?'<li class="grph">Reiseapotheke</li>'+ar.map(row).join(''):''):'<li class="empty">Nichts muss nachgekauft werden – alles da.</li>')
+    +(wl.length?'<li class="grph">Im Blick – der Gesamtbestand reicht noch</li>'+wl.map(wrow).join(''):'');
+  const m=shop.slice().sort((x,y)=>(x.done-y.done)||(x.t-y.t));
+  $('#manList').innerHTML=m.length?m.map(x=>`<li class="srow ${x.done?'done':''}"><label class="chk"><input type="checkbox" data-tog="${esc(x.id)}" ${x.done?'checked':''}><span>${esc(x.name)}</span></label><button class="x" type="button" data-dshop="${esc(x.id)}" aria-label="Entfernen">×</button></li>`).join(''):'<li class="empty">Keine eigenen Einträge.</li>';
+  $('#clearDone').hidden=!shop.some(x=>x.done);
+}
+
+/* Verwalten */
+function editingIn(sel){const ae=document.activeElement;return !!(ae&&(ae.tagName==='INPUT'||ae.tagName==='SELECT')&&$(sel).contains(ae))}
+function renderAdmin(force){
+  if(!force&&editingIn('#v-verwalten'))return;
+  $('#persList').innerHTML=cfg.pers.length?cfg.pers.map(x=>`<div class="prow">${avHTML(x.av)}<input class="grow" value="${esc(x.name)}" data-rpers="${esc(x.id)}" aria-label="Name"><select data-apers="${esc(x.id)}" aria-label="Bild" style="width:auto">${AVS.map(([v,t])=>`<option value="${v}" ${x.av===v?'selected':''}>${t}</option>`).join('')}</select><button class="x" type="button" data-dpers="${esc(x.id)}" aria-label="Entfernen">×</button></div>`).join(''):'<p class="empty">Noch niemand eingetragen.</p>';
+  const ro=reiseOrte();
+  $('#orteList').innerHTML=ro.length?ro.map(o=>`<div class="prow"><input class="grow" value="${esc(o.name)}" data-rort="${esc(o.id)}" aria-label="Name der Reiseapotheke"><button class="x" type="button" data-dort="${esc(o.id)}" aria-label="Löschen">×</button></div>`).join(''):'<p class="hint" style="margin:10px 0">Keine Reiseapotheke angelegt.</p>';
+  const sollBox=(title,ort,kat,rows)=>`<div class="box"><h3>${title}</h3>${!rows.length&&reiseOrt(ort)?`<button class="btn sm" type="button" data-tpl="${esc(ort)}" style="margin:6px 0 4px">Vorlage übernehmen</button>`:''}${rows.map(s=>{const h=have(s);return `<div class="prow"><input class="grow" value="${esc(s.name)}" data-rsoll="${esc(s.id)}" aria-label="Name in der Liste"><span class="scount ${h>=s.min?'':'miss'}">${h} / ${s.min}</span><button class="x" type="button" data-dsoll="${esc(s.id)}" aria-label="Entfernen">×</button></div>`}).join('')||'<p class="hint" style="margin:4px 0 0">Noch nichts festgelegt.</p>'}<form class="addrow" data-ort="${esc(ort)}" data-kat="${esc(kat)}" style="grid-template-columns:minmax(0,1fr) 70px auto"><input name="n" placeholder="z. B. Fiebersaft" list="names" aria-label="Medikament" autocomplete="off"><input name="m" type="number" min="1" max="20" value="1" aria-label="Mindestens"><button class="btn sm pri">Hinzu</button></form></div>`;
+  const home=cfg.soll.filter(s=>s.ort==='haus');
+  $('#sollWrap').innerHTML=ro.map(o=>sollBox('Packliste: '+esc(o.name),o.id,'',cfg.soll.filter(s=>s.ort===o.id))).join('')
+    +cfg.kats.map(k=>sollBox(esc(boxName(k.id)),'haus',k.id,home.filter(s=>katId(s.kat)===k.id))).join('')
+    +(home.some(s=>!katId(s.kat))?sollBox('Zuhause, ohne Box','haus','',home.filter(s=>!katId(s.kat))):'');
+  $('#warnSel').value=String(cfg.warn);
+}
+function renderNames(){
+  const set=new Set();meds.forEach(p=>p.name&&set.add(p.name));cfg.soll.forEach(s=>set.add(s.name));
+  $('#names').innerHTML=[...set].sort((a,b)=>a.localeCompare(b,'de')).map(n=>`<option value="${esc(n)}"></option>`).join('');
+}
+function render(force){
+  renderTop();renderNames();
+  if(tab==='uebersicht')renderOverview();
+  if(tab==='kategorien')renderKats();
+  if(tab==='einkauf')renderShop();
+  if(tab==='verwalten')renderAdmin(force);
+  if(!$('#filt').hidden)renderFilter();
+  if(!$('#rev').hidden)renderRev();
+  if(!$('#chk').hidden)renderChk();
+}
+const TABS=['uebersicht','kategorien','einkauf','verwalten'];
+function setTab(t){
+  if(!TABS.includes(t))t='uebersicht';
+  const ch=t!==tab;tab=t;
+  TABS.forEach(x=>{$('#v-'+x).hidden=x!==t;document.querySelector(`[data-tab="${x}"]`).classList.toggle('on',x===t)});
+  if(location.hash.slice(1)!==t){try{location.hash=t}catch(e){}}
+  render(true);
+  if(ch)window.scrollTo(0,0);
+}
+
+/* Formular */
+function fillSelect(sel,arr){sel.innerHTML=arr.map(([v,t])=>`<option value="${esc(v)}">${esc(t)}</option>`).join('')}
+function fillKat(v){
+  fillSelect($('#fKat'),[...cfg.kats.map(k=>[k.id,k.name]),['__new',reiseOrt(formOrt)?'+ Neue Kategorie …':'+ Neue Box …']]);
+  $('#fKat').value=katId(v)||(F.kat!=='all'?F.kat:cfg.kats[0].id);
+  $('#fKatNew').value='';$('#fKatNew').hidden=true;
+}
+function renderPick(){
+  $('#fPers').innerHTML=`<button type="button" class="pk fam ${formPers.size?'':'on'}" data-pk="all">Ganze Familie</button>`+cfg.pers.map(x=>`<button type="button" class="pk ${formPers.has(x.id)?'on':''}" data-pk="${esc(x.id)}" aria-pressed="${formPers.has(x.id)}">${avHTML(x.av)}${esc(x.name)}</button>`).join('');
+  $('#fWo').innerHTML=cfg.orte.map(o=>`<button type="button" class="chip ${formOrt===o.id?'on':''}" data-wo="${esc(o.id)}" role="radio" aria-checked="${formOrt===o.id}">${esc(o.name)}</button>`).join('');
+  $('#katLab').textContent=reiseOrt(formOrt)?'Kategorie':'Box';
+  const tg=formTeil===null?TEIL_RE.test($('#fName').value+' '+$('#fDetails').value):formTeil;
+  $('#fArt').innerHTML=[[false,'Ganz (Flasche, Tube …)'],[true,'Teilbar (Blister)']].map(([v,t])=>`<button type="button" class="chip ${tg===v?'on':''}" data-art="${v}" role="radio" aria-checked="${tg===v}">${t}</button>`).join('');
+  $('#fAnteilW').hidden=!reiseOrt(formOrt);
+  $('#fMenge').innerHTML=FORM_MENGEN.concat(formMenge==='leer'?['leer']:[]).map(k=>`<button type="button" class="chip ${formMenge===k?'on':''}" data-mg="${k}" role="radio" aria-checked="${formMenge===k}">${MENGE[k]}</button>`).join('');
+}
+function defaultOrt(){if(F.seg==='reise'){if(F.ort!=='all'&&reiseOrt(F.ort))return F.ort;const r=reiseOrte()[0];if(r)return r.id}return 'haus'}
+function openSheet(p,title,hint){
+  editId=p&&p.id||null;
+  $('#shTitle').textContent=title||(editId?'Packung bearbeiten':'Neue Packung');
+  $('#shHint').textContent=hint||'';$('#shHint').hidden=!hint;
+  $('#fName').value=p&&p.name||'';
+  $('#fZweck').value=p&&p.zweck||'';
+  $('#fDosis').value=p&&p.dosis||'';
+  $('#fDetails').value=p&&p.details||'';
+  formOrt=p&&p.ort?homeKey(p.ort):defaultOrt();
+  $('#fAblauf').value=p&&p.ablauf||'';
+  fillKat(p&&p.kat);
+  formPers=new Set(p&&p.pers?p.pers.filter(id=>cfg.pers.some(x=>x.id===id)):(F.pers!=='all'?[F.pers]:[]));
+  formMenge=p&&p.menge||'voll';formTeil=p&&p.id?isTeilbar(p):(p&&typeof p.teilbar==='boolean'?p.teilbar:null);$('#fAnteil').value=p&&p.anteil||'';renderPick();
+  $('#moreD').open=!!(p&&((p.pers&&p.pers.length)||(p.menge&&p.menge!=='voll')||p.anbruch||p.notiz));
+  $('#fAnbruch').value=p&&p.anbruch||'';
+  $('#fHalt').value=String(p&&p.haltbarT||0);
+  $('#opnD').open=!!(p&&p.anbruch);
+  $('#fNotiz').value=p&&p.notiz||'';
+  $('#delBtn').hidden=!editId||!!hint;$('#toShopBtn').hidden=!editId||!!hint;
+  $('#splitBtn').hidden=!editId||!!hint||!p||isReise(p)||!reiseOrte().length;
+  resetScan();
+  openOv('sheet');$('#medForm').scrollTop=0;
+  if(!editId&&!(scanCtl||camMode==='busy'))setTimeout(()=>{if(!scanImgs.length)$('#fName').focus()},60);
+}
+function closeSheet(){closeOv('sheet');editId=null;resetScan()}
+function readForm(){
+  const name=$('#fName').value.trim();
+  if(!name){toast('Bitte einen Namen eingeben');$('#fName').focus();return null}
+  const ab=parseMonth($('#fAblauf').value);
+  if(ab===null){toast('„Haltbar bis“ bitte als MM/JJJJ eingeben');$('#fAblauf').focus();return null}
+  let kat=$('#fKat').value;
+  if(kat==='__new'){
+    const n=$('#fKatNew').value.trim();
+    if(!n){toast('Bitte einen Namen für die neue Kategorie eingeben');$('#fKatNew').focus();return null}
+    const ex=cfg.kats.find(k=>norm(k.name)===norm(n));
+    if(ex)kat=ex.id;else{kat=uid('k');cfg.kats.push({id:kat,name:n.slice(0,60)});saveCfg()}
+  }
+  const old=editId?meds.find(m=>m.id===editId):null;
+  const teil=formTeil===null?TEIL_RE.test(name+' '+$('#fDetails').value):formTeil;
+  return {gruppe:old?old.gruppe:'',anteil:reiseOrt(formOrt)?$('#fAnteil').value.trim().slice(0,40):'',teilbar:teil,name,zweck:$('#fZweck').value.trim().slice(0,200),dosis:$('#fDosis').value.trim().slice(0,200),details:$('#fDetails').value.trim(),kat,pers:[...formPers],ort:formOrt,ablauf:ab,
+    menge:formMenge,anbruch:$('#fAnbruch').value||'',haltbarT:Number($('#fHalt').value)||0,notiz:$('#fNotiz').value.trim(),geaendert:new Date().toISOString()};
+}
+function saveForm(more){
+  const data=readForm();if(!data)return;
+  const id=editId,wasEdit=!!id,before=id?meds.find(m=>m.id===id):null;
+  putMed(id,data);
+  const goneLow=(data.menge==='fast'||data.menge==='leer')&&!(before&&(before.menge==='fast'||before.menge==='leer'));
+  const chkP=goneLow?{...data,id:id||'_neu'}:null;
+  if(more){
+    editId=null;$('#shTitle').textContent='Neue Packung';$('#shHint').hidden=true;$('#delBtn').hidden=true;$('#toShopBtn').hidden=true;
+    ['fName','fZweck','fDosis','fDetails','fAblauf','fAnbruch','fNotiz'].forEach(i=>$('#'+i).value='');$('#fHalt').value='0';$('#opnD').open=false;
+    formMenge='voll';formTeil=null;$('#fAnteil').value='';fillKat(data.kat);renderPick();resetScan();
+    toast('Eingetragen – die nächste bitte');$('#fName').focus();
+  }else{closeSheet();toast(wasEdit?'Gespeichert':'Eingetragen')}
+  if(chkP&&sibsLoose(chkP).length)setTimeout(()=>openChk(chkP,'fast'),more?0:250);
+}
+
+/* PDF */
+async function makePdf(){
+  const J=window.jspdf&&window.jspdf.jsPDF;
+  if(!J){toast('PDF-Funktion lädt noch oder ist nicht erreichbar.');return}
+  if(!dl){toast('Download ist in dieser Ansicht nicht verfügbar.');return}
+  const T=s=>String(s??'').replace(/[–—]/g,'-').replace(/[„“”]/g,'"').replace(/[‚‘’]/g,"'").replace(/…/g,'...').replace(/[^\x00-\xFF]/g,'');
+  const doc=new J({unit:'mm',format:'a4'});
+  const C={ink:[38,48,43],muted:[119,129,123],line:[231,225,216],sage:[93,138,115],sageD:[62,105,84],sage2:[228,237,231],beige:[246,243,238],chip:[242,238,231],
+    ok:[[226,241,232],[60,115,88]],soon:[[253,239,218],[150,95,10]],exp:[[251,228,225],[180,50,45]],none:[[242,238,231],[119,129,123]]};
+  const fill=c=>doc.setFillColor(c[0],c[1],c[2]),stroke=c=>doc.setDrawColor(c[0],c[1],c[2]),color=c=>doc.setTextColor(c[0],c[1],c[2]);
+  const font=(st,sz)=>{doc.setFont('helvetica',st);doc.setFontSize(sz)};
+  const X=14,W=182,BOT=280,today=fmtDay(new Date());
+  let y=0;
+  const cross=(cx,cy,r,bg,fg)=>{fill(bg);doc.circle(cx,cy,r,'F');fill(fg);const a=r*.95,b=r*.32;doc.roundedRect(cx-b/2,cy-a/2,b,a,.4,.4,'F');doc.roundedRect(cx-a/2,cy-b/2,a,b,.4,.4,'F')};
+  const check=(cx,cy,ok)=>{if(ok){fill(C.sage);doc.circle(cx,cy,2,'F');doc.setDrawColor(255,255,255);doc.setLineWidth(.5);doc.lines([[0.8,0.8],[1.5,-1.7]],cx-1.1,cy,[1,1],'S')}else{stroke(C.exp[1]);doc.setLineWidth(.45);doc.circle(cx,cy,1.9,'S');color(C.exp[1]);font('bold',7);doc.text('!',cx,cy+1,{align:'center'})}};
+  const pageHead=()=>{y=16;cross(X+4,y-1.2,3.2,C.sage2,C.sage);color(C.sageD);font('bold',10);doc.text('Meine Apotheke',X+10,y);color(C.muted);font('normal',9);doc.text('Stand '+today,X+W,y,{align:'right'});y+=9};
+  const newPage=()=>{doc.addPage();pageHead()};
+  const need=h=>{if(y+h>BOT)newPage()};
+  // Kopf
+  fill(C.sage);doc.roundedRect(X,12,W,34,6,6,'F');
+  fill([112,156,133]);doc.circle(X+W-20,29,12,'F');fill([127,168,146]);doc.circle(X+W-40,39,4.5,'F');doc.circle(X+W-8,16,2.2,'F');
+  cross(X+14,29,8,[255,255,255],C.sage);
+  doc.setTextColor(255,255,255);font('bold',24);doc.text('Meine Apotheke',X+27,28);
+  font('normal',10.5);doc.text(T('Bestand vom '+today+' · Hausapotheke und Reiseapotheke'),X+27,36);
+  y=54;
+  // Kennzahlen
+  let soon=0,exp=0;meds.forEach(p=>{const s=stat(p);if(s==='soon')soon++;if(s==='exp')exp++});
+  const a=autoShop(),man=shop.filter(x=>!x.done);
+  const tiles=[[meds.length,'Packungen',C.ink],[soon,'fast abgelaufen',soon?C.soon[1]:C.ink],[exp,'abgelaufen',exp?C.exp[1]:C.ink],[a.length+man.length,'auf der Einkaufsliste',C.ink]];
+  const tw=(W-9)/4;
+  tiles.forEach(([n,l,c],i)=>{const tx=X+i*(tw+3);fill(i===1&&soon?C.soon[0]:i===2&&exp?C.exp[0]:C.beige);doc.roundedRect(tx,y,tw,19,4,4,'F');color(c);font('bold',18);doc.text(String(n),tx+5,y+10);color(C.muted);font('normal',8.5);doc.text(T(l),tx+5,y+15.5)});
+  y+=29;
+  // Karte einer Packung
+  const card=p=>{
+    const s=stat(p),pw=50,iw=W-pw-14;
+    font('bold',11.5);const nl=doc.splitTextToSize(T(p.name),iw);
+    font('normal',9);
+    const uses=[p.zweck?'Wofür: '+p.zweck:'',p.dosis?'Wie viel: '+p.dosis:''].filter(Boolean);
+    const ul=uses.length?doc.splitTextToSize(T(uses.join('\n')),iw-6):[];
+    const ps=persOf(p);
+    const meta=[p.anteil?'Teil: '+p.anteil:'',p.details,ps.length?'für '+ps.map(x=>x.name).join(', '):'ganze Familie',p.menge!=='voll'?MENGE[p.menge]:'',p.notiz?'Notiz: '+p.notiz:''].filter(Boolean).join('  ·  ');
+    font('normal',8.5);const ml=doc.splitTextToSize(T(meta),iw);
+    const nameB=6.5+(nl.length-1)*5,boxT=nameB+3,boxH=ul.length*4.2+2.6;
+    const metaB=ul.length?boxT+boxH+4.3:nameB+5.5;
+    const h=Math.max(metaB+(ml.length-1)*3.9+4,22);
+    need(h+3);
+    fill([255,255,255]);stroke(C.line);doc.setLineWidth(.3);doc.roundedRect(X,y,W,h,3.5,3.5,'FD');
+    color(C.ink);font('bold',11.5);nl.forEach((l,i)=>doc.text(l,X+5,y+6.5+i*5));
+    if(ul.length){fill(C.sage2);doc.roundedRect(X+5,y+boxT,iw,boxH,2,2,'F');ul.forEach((l,i)=>{const by=y+boxT+4.3+i*4.2;const m=/^(Wofür:|Wie viel:)(.*)$/.exec(l);if(m){font('bold',9);color(C.sageD);doc.text(m[1],X+8,by);const w=doc.getTextWidth(m[1]+' ');font('normal',9);color(C.ink);doc.text(m[2].trim(),X+8+w,by)}else{font('normal',9);color(C.ink);doc.text(l,X+8,by)}})}
+    color(C.muted);font('normal',8.5);ml.forEach((l,i)=>doc.text(l,X+5,y+metaB+i*3.9));
+    // Status-Pille
+    const [bg,fg]=C[s];const d=eff(p).d;
+    const lab=s==='none'?'Kein Datum':s==='exp'?'Abgelaufen':s==='soon'?'Fast abgelaufen':'Haltbar bis';
+    const dt=d?(eff(p).src==='open'?'offen bis '+dateTxt(p):dateTxt(p)):'';
+    const px=X+W-pw-4;fill(bg);doc.roundedRect(px,y+4,pw,d?12:8,3,3,'F');
+    fill(fg);doc.circle(px+4.5,y+8.2,1.3,'F');color(fg);font('bold',9);doc.text(lab,px+8,y+9.2);
+    if(d){font('normal',9);doc.text(T(dt),px+8,y+13.6)}
+    y+=h+3;
+  };
+  const section=(title,n,icon)=>{
+    need(22);
+    fill(C.sage2);doc.roundedRect(X,y,W,10,3,3,'F');
+    if(icon==='reise'){fill(C.sage);doc.roundedRect(X+3.5,y+2.6,6,5,1,1,'F');fill([255,255,255]);doc.rect(X+6.1,y+3.6,.8,3,'F');doc.rect(X+5,y+4.7,3,.8,'F')}else cross(X+6.5,y+5,2.6,C.sage,[255,255,255]);
+    color(C.sageD);font('bold',11.5);doc.text(T(title),X+12,y+6.8);
+    color(C.muted);font('normal',9);doc.text(n+(n===1?' Packung':' Packungen'),X+W-4,y+6.8,{align:'right'});
+    y+=14;
+  };
+  const home=meds.filter(p=>!isReise(p));
+  if(!meds.length){color(C.muted);font('normal',11);doc.text('Noch keine Packungen eingetragen.',X,y+4);y+=14}
+  if(home.length){
+    color(C.ink);font('bold',15);need(30);doc.text('Hausapotheke',X,y+2);y+=9;
+    cfg.kats.forEach(k=>{const it=home.filter(p=>katId(p.kat)===k.id).sort(byDate);if(!it.length)return;section(boxName(k.id),it.length,'box');it.forEach(card);y+=3});
+    const nb=home.filter(p=>!katId(p.kat)).sort(byDate);if(nb.length){section('Ohne Box',nb.length,'box');nb.forEach(card);y+=3}
+  }
+  reiseOrte().forEach(o=>{
+    const it=meds.filter(p=>p.ort===o.id).sort(byDate),sl=cfg.soll.filter(s=>s.ort===o.id);
+    if(!it.length&&!sl.length)return;
+    need(sl.length?19+8+Math.ceil(sl.length/2)*6.5+5:40);color(C.ink);font('bold',15);const onw=doc.getTextWidth(T(o.name));doc.text(T(o.name),X,y+4);color(C.muted);font('normal',9.5);doc.text('immer gepackt',X+onw+3,y+4);y+=11;
+    if(sl.length){
+      const rows=Math.ceil(sl.length/2),h=8+rows*6.5;need(h+4);
+      fill(C.beige);doc.roundedRect(X,y,W,h,3.5,3.5,'F');color(C.sageD);font('bold',10);doc.text('Packliste',X+5,y+6.5);
+      const miss=sl.filter(s=>have(s)<s.min).length;color(miss?C.exp[1]:C.sage);font('bold',9);doc.text(miss?miss+' offen':'vollständig',X+W-5,y+6.5,{align:'right'});
+      sl.forEach((s,i)=>{const cx=X+7+(i%2)*(W/2),cy=y+12.5+Math.floor(i/2)*6.5,ok=have(s)>=s.min;check(cx,cy-.9,ok);color(ok?C.ink:C.exp[1]);font('normal',9.5);doc.text(T(s.name+(s.min>1?' ('+have(s)+'/'+s.min+')':'')),cx+4,cy+.3)});
+      y+=h+5;
+    }
+    if(it.length){section(o.name+' – Inhalt',it.length,'reise');it.forEach(card)}
+    y+=3;
+  });
+  if(a.length||man.length){
+    const items=[...a.map(o=>[o.name,o.why+' · '+placeOf(o.ort,o.kat)]),...man.map(x=>[x.name,'eigener Eintrag'])];
+    need(30);color(C.ink);font('bold',15);doc.text('Einkaufsliste',X,y+4);y+=10;
+    items.forEach(([n,w])=>{need(11);stroke(C.sage);doc.setLineWidth(.4);doc.roundedRect(X+1,y,4.2,4.2,1,1,'S');color(C.ink);font('bold',10);doc.text(T(n),X+8,y+3.4);const nw=doc.getTextWidth(T(n));color(C.muted);font('normal',9);doc.text(T('  '+w),X+8+nw,y+3.4);stroke(C.line);doc.setLineWidth(.2);doc.line(X+8,y+6.8,X+W,y+6.8);y+=9.5});
+  }
+  const n=doc.getNumberOfPages();
+  for(let i=1;i<=n;i++){doc.setPage(i);stroke(C.line);doc.setLineWidth(.3);doc.line(X,286,X+W,286);color(C.muted);font('normal',8);doc.text('Meine Apotheke · Stand '+today,X,291);doc.text('Seite '+i+' von '+n,X+W,291,{align:'right'})}
+  const d=new Date(),iso=d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
+  try{await dl.save({filename:'Meine-Apotheke-'+iso+'.pdf',data:doc.output('arraybuffer')})}
+  catch(e){const c=e&&e.code;if(c==='declined')return;toast(c==='host_unavailable'?'In dieser App nicht möglich – öffne die Seite im Browser.':c==='rate_limited'?'Kurz warten und nochmal versuchen.':'PDF konnte nicht gespeichert werden.')}
+}
+
+/* Teil in die Reiseapotheke */
+const AMTS=['1 Blister','2 Blister','¼ Packung','½ Packung'];
+let spP=null,spTo='',spOld='',spAmt=AMTS[0];
+function openSplit(p,to,oldId){
+  const ro=reiseOrte();if(!ro.length){toast('Erst unter Verwalten eine Reiseapotheke anlegen');return}
+  spP=p;spTo=to&&reiseOrt(to)?to:ro[0].id;spOld=oldId||'';spAmt=AMTS[0];$('#spOther').value='';
+  const old=spOld?meds.find(m=>m.id===spOld):null;
+  $('#spT').textContent='Teil von „'+p.name+'“ einpacken';
+  $('#spH').textContent='Die Packung bleibt in '+placeOf(p.ort,p.kat)+'. In die Reiseapotheke kommt nur ein Teil. Beide Einträge bleiben verbunden, damit der Gesamtbestand stimmt.'+(old?' Die '+(stat(old)==='exp'?'abgelaufene':'leere')+' Packung dort wird dabei ersetzt.':'');
+  renderSplit();openOv('split');
+}
+function renderSplit(){
+  const own=$('#spOther').value.trim();
+  $('#spAmt').innerHTML=AMTS.map(a=>`<button type="button" class="chip ${!own&&spAmt===a?'on':''}" data-amt="${esc(a)}">${esc(a)}</button>`).join('');
+  const ro=reiseOrte();$('#spOrtW').hidden=ro.length<2;
+  $('#spOrt').innerHTML=ro.map(o=>`<button type="button" class="chip ${spTo===o.id?'on':''}" data-spo="${esc(o.id)}">${esc(o.name)}</button>`).join('');
+}
+async function doSplit(){
+  const p=meds.find(m=>m.id===(spP&&spP.id));if(!p){closeOv('split');return}
+  const amt=($('#spOther').value.trim()||spAmt).slice(0,40),g=p.gruppe||p.id,now=new Date().toISOString();
+  const {id:_,...rest}=p;
+  closeOv('split');
+  await putMed(p.id,{...rest,gruppe:g,teilbar:true,menge:p.menge==='voll'?'an':p.menge,geaendert:now});
+  await putMed(null,{...rest,gruppe:g,teilbar:true,ort:spTo,anteil:amt,menge:'voll',anbruch:'',geaendert:now});
+  if(spOld&&spOld!==p.id)await delMed(spOld);
+  toast(amt+' ist jetzt in der '+ortName(spTo));
+}
+$('#split').addEventListener('click',e=>{
+  if(e.target===e.currentTarget||e.target.closest('[data-close]')){closeOv('split');return}
+  const a=e.target.closest('[data-amt]');if(a){spAmt=a.dataset.amt;$('#spOther').value='';renderSplit();return}
+  const o=e.target.closest('[data-spo]');if(o){spTo=o.dataset.spo;renderSplit();return}
+  if(e.target.closest('#spGo'))doSplit();
+});
+$('#spOther').addEventListener('input',renderSplit);
+
+/* Gesamtbestand prüfen */
+let chkRef=null,chkMode='fast';
+function openChk(p,mode){
+  chkRef={id:p.id,name:p.name,ort:p.ort,kat:p.kat,gruppe:p.gruppe||''};chkMode=mode;
+  $('#chkT').textContent='„'+p.name+'“ '+(mode==='used'?'ist aufgebraucht':'ist fast leer');
+  renderChk();openOv('chk');
+}
+function renderChk(){
+  if(!chkRef)return;
+  const list=sibsLoose(chkRef);
+  $('#chkH').textContent=list.length?'Prüft kurz, was woanders noch da ist, und tippt den richtigen Stand an:':'Sonst ist davon nichts mehr eingetragen.';
+  $('#chkList').innerHTML=list.map(q=>`<div class="crow"><div class="rinfo" style="flex:1 1 160px"><b>${esc(placeOf(q.ort,q.kat))}${q.anteil?' · '+esc(q.anteil):''}</b><small class="hint" style="margin:0">${esc(q.name)} · ${esc(statTxt(q))}</small></div><div class="rbtn">${FORM_MENGEN.map(k=>`<button type="button" data-cm2="${k}" data-id="${esc(q.id)}" class="${q.menge===k?'on':''}">${MENGE[k][0].toUpperCase()+MENGE[k].slice(1)}</button>`).join('')}<button type="button" class="bad" data-cm2="weg" data-id="${esc(q.id)}">Weg</button></div></div>`).join('');
+  const ok=list.filter(usable),self=meds.find(m=>m.id===chkRef.id);
+  const v=$('#chkV');
+  if(ok.length){v.className='verdict';v.textContent='Gesamtbestand reicht noch – nichts nachkaufen. Noch da: '+ok.map(restTxt).join(' · ');$('#chkShop').hidden=true}
+  else{v.className='verdict bad';const onList=chkMode==='fast'&&self&&(self.menge==='fast'||self.menge==='leer');v.textContent=onList?'Sonst ist nichts mehr da – steht automatisch auf der Einkaufsliste.':'Sonst ist nichts mehr da – nachkaufen.';$('#chkShop').hidden=onList||shop.some(x=>!x.done&&norm(x.name)===norm(chkRef.name))}
+}
+$('#chk').addEventListener('click',async e=>{
+  if(e.target===e.currentTarget||e.target.closest('[data-close]')){closeOv('chk');return}
+  if(e.target.closest('#chkShop')){await putShop(null,{name:chkRef.name.slice(0,120),done:false,t:Date.now()});toast('Auf der Einkaufsliste');renderChk();return}
+  const b=e.target.closest('[data-cm2]');if(!b)return;const q=meds.find(m=>m.id===b.dataset.id);if(!q)return;
+  if(b.dataset.cm2==='weg'){const {id:_,...prev}=q;await delMed(q.id);toastUndo('„'+q.name+'“ entfernt',()=>putMed(q.id,prev));renderChk();return}
+  const {id:_,...rest}=q;await putMed(q.id,{...rest,menge:b.dataset.cm2,geaendert:new Date().toISOString()});renderChk();
+});
+
+/* Packlisten-Vorlage */
+const TPL=['Fiebersaft','Ibuprofen','Pflaster','Wunddesinfektion','Elektrolyte','Mückenschutz','Sonnenbrand-Gel','Zeckenzange','Fieberthermometer','Nasenspray'];
+function addTemplate(ort){
+  if(!reiseOrt(ort))return;
+  const ex=cfg.soll.filter(s=>s.ort===ort);let n=0;
+  TPL.forEach(name=>{if(!ex.some(s=>same(s.name,name))){cfg.soll.push({id:uid('s'),ort,kat:'',name,min:1});n++}});
+  saveCfg();toast(n?n+' Punkte zur Packliste hinzugefügt – Namen anpassen unter Verwalten':'Die Vorlage ist schon drin');
+}
+
+/* Durchsehen */
+const fmtISO=iso=>{const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(iso||'');return m?m[3]+'.'+m[2]+'.'+m[1]:''};
+let revKey='',revIds=[],revState={},revSnap={};
+function revPool(key){
+  if(key==='haus')return meds.filter(p=>!isReise(p));
+  if(key.startsWith('k:'))return meds.filter(p=>!isReise(p)&&katId(p.kat)===key.slice(2));
+  if(key.startsWith('o:'))return meds.filter(p=>p.ort===key.slice(2));
+  return [];
+}
+function revTitle(key){return key==='haus'?'Alle Boxen durchsehen':key.startsWith('k:')?boxName(key.slice(2))+' durchsehen':ortName(key.slice(2))+' durchsehen'}
+function openRev(key){
+  revKey=key;revState={};revSnap={};
+  const pool=revPool(key).slice().sort((a,b)=>(cfg.kats.findIndex(k=>k.id===katId(a.kat))-cfg.kats.findIndex(k=>k.id===katId(b.kat)))||byName(a,b));
+  revIds=pool.map(p=>p.id);
+  $('#revT').textContent=revTitle(key);
+  renderRev();openOv('rev');
+}
+function renderRev(){
+  if($('#rev').hidden&&!revIds.length)return;
+  const ae=document.activeElement;if(ae&&ae.classList&&ae.classList.contains('rz')&&$('#rev').contains(ae))return;
+  const done=revIds.filter(id=>revState[id]).length,last=cfg.checks[revKey];
+  $('#revH').textContent=revIds.length?done+' von '+revIds.length+' durchgesehen. Pro Packung: noch da, angebrochen oder weg.'+(last?' Zuletzt am '+fmtISO(last)+'.':''):'Hier liegt noch nichts. Über „Fehlt etwas?“ tragt ihr Packungen ein.';
+  let grp='',html='';
+  for(const id of revIds){
+    const p=meds.find(m=>m.id===id)||revSnap[id];if(!p)continue;
+    const st=revState[id]||'';
+    if(revKey==='haus'){const g=boxName(p.kat);if(g!==grp){grp=g;html+=`<div class="rgrp">${esc(g)}</div>`}}
+    const live=meds.find(m=>m.id===id);
+    html+=`<div class="rrow ${st==='weg'?'weg':''}"><div class="rinfo"><b>${esc(p.name)}</b><small>${esc([p.details,live?statTxt(live):'entfernt'].filter(Boolean).join(' · '))}</small>${live?`<input class="rz" data-rz="${esc(id)}" data-rf="zweck" value="${esc(live.zweck)}" placeholder="Wofür? z. B. bei Arthrose" aria-label="Wofür ist ${esc(p.name)}?"><input class="rz" data-rz="${esc(id)}" data-rf="dosis" value="${esc(live.dosis)}" placeholder="Wie viel? z. B. 1 Tablette, max. 2× am Tag" aria-label="Wie viel von ${esc(p.name)}?">`:''}</div><div class="rbtn">${st==='weg'?`<button type="button" data-r="undo" data-id="${esc(id)}">Rückgängig</button>`:`<button type="button" data-r="ok" data-id="${esc(id)}" class="${st==='ok'?'on':''}">Noch da</button><button type="button" data-r="an" data-id="${esc(id)}" class="${st==='an'?'on':''}">Angebrochen</button><button type="button" class="bad" data-r="weg" data-id="${esc(id)}">Weg</button>`}</div></div>`;
+  }
+  $('#revList').innerHTML=html;
+}
+async function revAct(id,act){
+  const p=meds.find(m=>m.id===id);
+  if(act==='undo'){const snap=revSnap[id];if(snap){const {id:_,...rest}=snap;await putMed(id,rest);delete revSnap[id]}delete revState[id];renderRev();return}
+  if(!p)return;
+  if(act==='ok'){revState[id]='ok';renderRev();return}
+  if(act==='an'){revState[id]='an';if(p.menge==='voll'||!p.anbruch){const {id:_,...rest}=p;await putMed(id,{...rest,menge:p.menge==='voll'?'an':p.menge,anbruch:p.anbruch||todayISO(),geaendert:new Date().toISOString()})}renderRev();return}
+  if(act==='weg'){revSnap[id]={...p};revState[id]='weg';await delMed(id);renderRev()}
+}
+$('#rev').addEventListener('change',e=>{
+  const t=e.target.closest('[data-rz]');if(!t)return;const p=meds.find(m=>m.id===t.dataset.rz);if(!p)return;
+  const f=t.dataset.rf==='dosis'?'dosis':'zweck',v=t.value.trim().slice(0,200);if(v===p[f])return;const {id:_,...rest}=p;putMed(p.id,{...rest,[f]:v,geaendert:new Date().toISOString()});toast('Gespeichert');
+});
+$('#rev').addEventListener('click',e=>{
+  if(e.target===e.currentTarget||e.target.closest('[data-close]')){closeOv('rev');return}
+  const b=e.target.closest('[data-r]');if(b){revAct(b.dataset.id,b.dataset.r);return}
+  if(e.target.closest('#revAdd')){const k=revKey;closeOv('rev');openSheet(k.startsWith('o:')?{ort:k.slice(2)}:k.startsWith('k:')?{ort:'haus',kat:k.slice(2)}:{ort:'haus'});return}
+  if(e.target.closest('#revDone')){
+    const d=todayISO();cfg.checks[revKey]=d;
+    if(revKey==='haus')cfg.kats.forEach(k=>cfg.checks['k:'+k.id]=d);
+    saveCfg();closeOv('rev');
+    const weg=Object.values(revState).filter(v=>v==='weg').length;
+    toast('Durchgesehen'+(weg?' · '+weg+' entfernt':''));
+  }
+});
+
+/* Mehrere auf einmal */
+let bImgs=[],bUrls=[],bItems=[],bOrt='haus',bCtl=null,bDone=0;
+const BMAX=20;
+function bReset(){if(bCtl){bCtl.abort();bCtl=null}bUrls.forEach(u=>{try{URL.revokeObjectURL(u)}catch(e){}});bUrls=[];bImgs=[];bItems=[];bDone=0}
+function bStep(n){[1,2,3].forEach(i=>{$('#bS'+i).hidden=i!==n})}
+function openBulk(){
+  if(!sampler||!imgMax){toast('Foto-Auslesen ist hier nicht verfügbar');return}
+  if($('#bulk').hidden){bReset();bOrt=F.seg==='reise'&&reiseOrte()[0]?reiseOrte()[0].id:'haus';$('#bBox').innerHTML='';}
+  renderBulk1();
+  if(F.seg==='haus'&&F.kat!=='all'&&!bImgs.length)$('#bBox').value=F.kat;
+  bStep(bItems.length&&bImgs.length===bDone?3:1);openOv('bulk');
+}
+function renderBulk1(){
+  $('#bWo').innerHTML=cfg.orte.map(o=>`<button type="button" class="chip ${bOrt===o.id?'on':''}" data-bwo="${esc(o.id)}">${esc(o.name)}</button>`).join('');
+  const r=reiseOrt(bOrt),v=$('#bBox').value;
+  $('#bBoxLab').textContent=r?'Kategorie':'Box';
+  fillSelect($('#bBox'),[['',r?'Automatisch erkennen':'Automatisch nach Inhalt'],...cfg.kats.map(k=>[k.id,k.name])]);
+  $('#bBox').value=v&&cfg.kats.some(k=>k.id===v)?v:'';
+  bThumbs();
+}
+function bThumbs(){
+  bUrls.forEach(u=>{try{URL.revokeObjectURL(u)}catch(e){}});
+  bUrls=bImgs.map(f=>URL.createObjectURL(f));
+  const t=$('#bThumbs');t.innerHTML='';
+  bUrls.forEach((u,i)=>{const w=document.createElement('div');w.className='bth';const im=document.createElement('img');im.src=u;im.alt='Foto '+(i+1);const x=document.createElement('button');x.type='button';x.textContent='×';x.setAttribute('aria-label','Foto entfernen');x.dataset.bdel=String(i);w.append(im,x);t.append(w)});
+  const nw=bImgs.length-bDone;
+  $('#bRead').disabled=!nw&&!bItems.length;
+  $('#bRead').textContent=nw?(nw===1?'1 Foto auslesen':nw+' Fotos auslesen'):bItems.length?'Zurück zur Liste':'Fotos auslesen';
+  $('#bCam').disabled=$('#bGal').disabled=bImgs.length>=BMAX;
+}
+function bulkPrompt(){
+  return 'Du siehst Fotos von mehreren Medikamentenpackungen (oder Verbandsmaterial) für eine Bestandsliste im Haushalt. Erkenne jede einzelne physische Packung. '
+  +'Zeigen mehrere Fotos dieselbe Packung (z. B. einmal von vorn, einmal die Seite mit dem Verfalldatum), führe sie zu EINEM Eintrag zusammen. Liegen mehrere gleiche Packungen da, setze "anzahl" entsprechend. '
+  +'Lies nur ab, was zu sehen ist, und erfinde nichts. Nimm eine Packung nur auf, wenn ihr Name lesbar ist.\n\n'
+  +'Antworte NUR mit einem JSON-Array, ein Objekt pro Packung:\n'
+  +'[{"name": Handelsname mit Wirkstärke, "details": Inhalt und Form (z. B. 20 Tabletten, 100 ml Saft) oder leer, "ablauf": Verfalldatum als JJJJ-MM oder leer, '
+  +'"haltbar_nach_anbruch_tage": Zahl oder null, "kategorie": genau einer dieser Namen: '+cfg.kats.map(k=>k.name).join(' | ')+', '
+  +'"zielgruppe": "kinder", "erwachsene" oder "alle", "anwendung": aufgedrucktes Anwendungsgebiet in höchstens 6 Wörtern oder leer, "anzahl": Zahl}]\n\n'
+  +'Das Verfalldatum steht oft bei „verw. bis“, „Verwendbar bis“, „EXP“ oder einem Sanduhr-Symbol (z. B. 03/2027, 2027-03, 03.27). Die Chargennummer (Ch.-B., LOT) ist NICHT das Verfalldatum. '
+  +'Ordne ein Datum nur zu, wenn eindeutig ist, zu welcher Packung es gehört. "kinder" nur, wenn die Packung ausdrücklich für Kinder, Säuglinge oder Babys ist. Ist keine Packung erkennbar, antworte mit [].';
+}
+function sampleErr(c){
+  if(['not_granted','sampling_disabled','not_declared','capability_disabled','capability_removed','images_unavailable'].includes(c)){sampler=c==='images_unavailable'?sampler:null;imgMax=0;updScan();return 'Foto-Auslesen ist hier nicht verfügbar.'}
+  return c==='image_rejected'?'Ein Bild geht nicht – bitte ein anderes Foto (JPG oder PNG).':c==='rate_limited'?'Gerade zu viele Anfragen – bitte gleich nochmal.':c==='session_expired'?'Bitte erneut bei Claude anmelden.':c==='invalid_json'||c==='empty_completion'?'Nichts erkannt – bitte näher und schärfer fotografieren.':c==='prompt_too_large'?'Zu viele Fotos auf einmal – bitte weniger auswählen.':'Auslesen hat nicht geklappt. Bitte nochmal versuchen.';
+}
+function mergeFound(found){
+  const kidIds=cfg.pers.filter(p=>['junge','maedchen','baby'].includes(p.av)).map(p=>p.id),adultIds=cfg.pers.filter(p=>['frau','mann','oma','opa'].includes(p.av)).map(p=>p.id);
+  const fallback=(cfg.kats.find(k=>k.id==='sonstiges')||cfg.kats[cfg.kats.length-1]).id;
+  for(const r of found){
+    if(!r||typeof r!=='object')continue;
+    const name=typeof r.name==='string'?r.name.trim().slice(0,120):'';if(!name)continue;
+    const ab=parseMonth(typeof r.ablauf==='string'?r.ablauf:'')||'';
+    const det=typeof r.details==='string'?r.details.trim().slice(0,160):'';
+    const use=typeof r.anwendung==='string'?r.anwendung.trim().slice(0,120):'';
+    const n=Math.max(1,Math.min(10,parseInt(r.anzahl,10)||1));
+    const ex=bItems.find(b=>norm(b.name)===norm(name)&&(!b.ablauf||!ab||b.ablauf===ab));
+    if(ex){if(!ex.ablauf&&ab)ex.ablauf=ab;if(!ex.details&&det)ex.details=det;if(!ex.zweck&&use)ex.zweck=use;ex.n=Math.max(ex.n,n);continue}
+    const km=typeof r.kategorie==='string'?cfg.kats.find(x=>norm(x.name)===norm(r.kategorie)):null;
+    const ht=Number(r.haltbar_nach_anbruch_tage);let hb=0;if(ht>0){hb=HALT[1][0];HALT.slice(1).forEach(([v])=>{if(Math.abs(v-ht)<Math.abs(hb-ht))hb=v})}
+    const z=String(r.zielgruppe||'').toLowerCase();
+    bItems.push({inc:true,name,zweck:use,details:det,ablauf:ab,kat:$('#bBox').value||(km?km.id:fallback),n,ht:hb,pers:z==='kinder'?kidIds.slice():z==='erwachsene'?adultIds.slice():[]});
+  }
+}
+async function runBulk(){
+  const fresh=bImgs.slice(bDone);
+  if(!fresh.length){if(bItems.length){renderBulk3();bStep(3)}return}
+  const ctl=bCtl=new AbortController();
+  bStep(2);
+  const chunks=[];for(let i=0;i<fresh.length;i+=imgMax)chunks.push(fresh.slice(i,i+imgMax));
+  const found=[];let err='';
+  for(let i=0;i<chunks.length;i++){
+    $('#bStat').textContent=(chunks.length>1?'Lese Fotos, Teil '+(i+1)+' von '+chunks.length:'Lese die Packungen')+' … das kann einen Moment dauern.';
+    try{
+      const r=await sampler.json(bulkPrompt(),{images:chunks[i],signal:ctl.signal});
+      if(ctl!==bCtl)return;
+      const arr=Array.isArray(r)?r:(r&&typeof r==='object'&&Array.isArray(r.packungen))?r.packungen:[];
+      found.push(...arr);
+    }catch(e){
+      if(ctl!==bCtl)return;
+      const c=e&&e.code;if(c==='cancelled'){bCtl=null;bStep(1);return}
+      err=sampleErr(c);break;
+    }
+  }
+  bCtl=null;
+  if(err&&!found.length){toast(err);bStep(1);if(!sampler||!imgMax)closeOv('bulk');return}
+  if(err)toast(err+' Ein Teil wurde trotzdem erkannt.');
+  bDone=bImgs.length;
+  mergeFound(found);renderBulk3();bStep(3);
+}
+function renderBulk3(){
+  const nodate=bItems.filter(b=>b.inc&&!b.ablauf).length,label=reiseOrt(bOrt)?'Kategorie':'Box';
+  $('#bSum').textContent=bItems.length?bItems.length+(bItems.length===1?' Packung':' Packungen')+' erkannt für '+ortName(bOrt)+'. Bitte kurz prüfen – Häkchen weg bei allem, was nicht stimmt.'+(nodate?' Bei '+nodate+' fehlt das Ablaufdatum: hier eintragen oder später über Filter → „Ohne Datum“.':''):'Keine Packung erkannt. Versucht es mit einem näheren, schärferen Foto.';
+  $('#bRows').innerHTML=bItems.map((b,i)=>{
+    const dup=meds.some(p=>homeKey(p.ort)===bOrt&&norm(p.name)===norm(b.name));
+    return `<div class="brow ${b.inc?'':'off'}"><input type="checkbox" data-bi="${i}" ${b.inc?'checked':''} aria-label="Übernehmen"><div class="bf"><input data-bf="name" data-i="${i}" value="${esc(b.name)}" aria-label="Name"><input data-bf="details" data-i="${i}" value="${esc(b.details)}" placeholder="Menge / Form" aria-label="Menge / Form"><input data-bf="zweck" data-i="${i}" value="${esc(b.zweck)}" placeholder="Wofür? In euren Worten" aria-label="Wofür?"><div class="b2" style="grid-template-columns:minmax(0,1fr) 80px;font-size:13px;color:var(--muted);margin-bottom:-4px"><span>Haltbar bis</span><span>Anzahl</span></div><div class="b2" style="grid-template-columns:minmax(0,1fr) 80px"><input type="month" data-bf="ablauf" data-i="${i}" value="${esc(b.ablauf)}" aria-label="Haltbar bis" placeholder="MM/JJJJ"><input type="number" min="1" max="10" data-bf="n" data-i="${i}" value="${b.n}" aria-label="Anzahl Packungen" title="Anzahl Packungen"></div><select data-bf="kat" data-i="${i}" aria-label="${label}">${cfg.kats.map(k=>`<option value="${esc(k.id)}" ${k.id===b.kat?'selected':''}>${esc(label+': '+k.name)}</option>`).join('')}</select>${!b.ablauf?'<span class="bwarn">Ablaufdatum fehlt</span>':''}${dup?'<span class="hint" style="margin:0">Schon im Bestand – nur übernehmen, wenn es eine weitere Packung ist.</span>':''}</div></div>`;
+  }).join('');
+  bSaveLbl();
+}
+function bSaveLbl(){const n=bItems.filter(b=>b.inc&&b.name.trim()).reduce((a,b)=>a+b.n,0);$('#bSave').textContent=n?n+(n===1?' Packung':' Packungen')+' speichern':'Speichern';$('#bSave').disabled=!n}
+async function saveBulk(){
+  const list=bItems.filter(b=>b.inc&&b.name.trim());if(!list.length)return;
+  for(const b of list){const ab=parseMonth(b.ablauf);if(ab===null){toast('„'+b.name+'“: Datum bitte als MM/JJJJ');return}}
+  $('#bSave').disabled=true;$('#bSave').textContent='Speichere …';
+  let ok=0;
+  for(const b of list)for(let j=0;j<b.n;j++){
+    if(await putMed(null,{name:b.name.trim(),zweck:(b.zweck||'').trim().slice(0,200),details:b.details.trim(),kat:b.kat,pers:b.pers,ort:bOrt,ablauf:parseMonth(b.ablauf)||'',menge:'voll',anbruch:'',haltbarT:b.ht,notiz:'',geaendert:new Date().toISOString()}))ok++;
+  }
+  closeOv('bulk');bReset();toast(ok+(ok===1?' Packung':' Packungen')+' eingetragen');
+}
+async function closeBulk(){
+  if(bCtl){bCtl.abort();bCtl=null}
+  if(bItems.length&&!await ask('Erkannte Packungen verwerfen?','Verwerfen'))return;
+  closeOv('bulk');bReset();
+}
+$('#bulk').addEventListener('click',e=>{
+  if(e.target===e.currentTarget||e.target.closest('[data-close]')){closeBulk();return}
+  const w=e.target.closest('[data-bwo]');if(w){bOrt=w.dataset.bwo;renderBulk1();if(bItems.length)renderBulk3();return}
+  const d=e.target.closest('[data-bdel]');if(d){const i=+d.dataset.bdel;bImgs.splice(i,1);if(i<bDone)bDone--;bThumbs();return}
+  if(e.target.closest('#bCam')){$('#bCamIn').value='';$('#bCamIn').click();return}
+  if(e.target.closest('#bGal')){$('#bGalIn').value='';$('#bGalIn').click();return}
+  if(e.target.closest('#bRead')){runBulk();return}
+  if(e.target.closest('#bStop')){if(bCtl){bCtl.abort();bCtl=null}bStep(1);return}
+  if(e.target.closest('#bBack')){bStep(1);bThumbs();return}
+  if(e.target.closest('#bSave')){saveBulk();return}
+});
+const addB=files=>{const fs=[...(files||[])];if(!fs.length)return;const room=BMAX-bImgs.length;if(fs.length>room)toast('Höchstens '+BMAX+' Fotos auf einmal');bImgs.push(...fs.slice(0,Math.max(0,room)));bThumbs()};
+$('#bCamIn').addEventListener('change',e=>addB(e.target.files));
+$('#bGalIn').addEventListener('change',e=>addB(e.target.files));
+$('#bRows').addEventListener('change',e=>{
+  const t=e.target;
+  if(t.dataset.bi!==undefined){const b=bItems[+t.dataset.bi];if(b){b.inc=t.checked;t.closest('.brow').classList.toggle('off',!t.checked);bSaveLbl()}return}
+  const b=bItems[+t.dataset.i];if(!b)return;const f=t.dataset.bf;
+  if(f==='n'){b.n=Math.max(1,Math.min(10,parseInt(t.value,10)||1));t.value=b.n;bSaveLbl()}
+  else if(f==='ablauf'){b.ablauf=t.value;const w=t.closest('.bf').querySelector('.bwarn');if(w&&t.value)w.remove()}
+  else if(f==='kat')b.kat=t.value;
+});
+$('#bRows').addEventListener('input',e=>{const t=e.target,b=bItems[+t.dataset.i];if(!b)return;if(t.dataset.bf==='name'){b.name=t.value;bSaveLbl()}else if(t.dataset.bf==='details')b.details=t.value;else if(t.dataset.bf==='zweck')b.zweck=t.value});
+
+/* Foto auslesen */
+function updScan(){const ok=!!(sampler&&imgMax);document.querySelectorAll('.needcam').forEach(e=>e.hidden=!ok);$('#scanRow').hidden=!ok;document.querySelectorAll('.bulkEntry').forEach(e=>e.hidden=!ok);if(tab==='uebersicht'&&!meds.length)renderOverview()}
+function setScan(t,busy){const s=$('#scanStat');s.textContent=t||'';s.classList.toggle('busy',!!busy);$('#scanBtn').disabled=!!busy}
+function resetScan(){
+  if(scanCtl){scanCtl.abort();scanCtl=null}
+  scanUrls.forEach(u=>{try{URL.revokeObjectURL(u)}catch(e){}});scanUrls=[];scanImgs=[];
+  $('#thumbs').innerHTML='';$('#scanLbl').textContent='Foto auslesen';setScan('');
+}
+function renderThumbs(){
+  scanUrls.forEach(u=>{try{URL.revokeObjectURL(u)}catch(e){}});
+  scanUrls=scanImgs.map(f=>URL.createObjectURL(f));
+  const t=$('#thumbs');t.innerHTML='';
+  scanUrls.forEach(u=>{const i=document.createElement('img');i.src=u;i.alt='Foto der Packung';t.append(i)});
+  $('#scanLbl').textContent=scanImgs.length?'Weiteres Foto, z. B. Datum':'Foto auslesen';
+}
+function scanPrompt(){
+  return 'Du liest Fotos einer Medikamentenpackung (oder von Verbandsmaterial) für eine Bestandsliste im Haushalt. '
+  +'Lies nur ab, was wirklich auf der Packung steht, und erfinde nichts. Bei mehreren Fotos gehören alle zur selben Packung.\n\n'
+  +'Antworte NUR mit einem JSON-Objekt mit genau diesen Feldern:\n'
+  +'{"name": Handelsname mit Wirkstärke, z. B. Ibuprofen 400 mg oder Nurofen Junior Fiebersaft,\n'
+  +' "details": Packungsinhalt und Form, z. B. 20 Tabletten oder 100 ml Suspension, sonst leer,\n'
+  +' "ablauf": Verfalldatum als JJJJ-MM, sonst leer,\n'
+  +' "haltbar_nach_anbruch_tage": Zahl, nur wenn eine Haltbarkeit nach dem Öffnen aufgedruckt ist (6 Monate = 183), sonst null,\n'
+  +' "kategorie": genau einer dieser Namen: '+cfg.kats.map(k=>k.name).join(' | ')+',\n'
+  +' "zielgruppe": "kinder", "erwachsene" oder "alle",\n'
+  +' "anwendung": das aufgedruckte Anwendungsgebiet in höchstens 6 Wörtern auf Deutsch (z. B. bei Kopf- und Gliederschmerzen), sonst leer,\n'
+  +' "unsicher": kurzer Hinweis auf Deutsch, was nicht lesbar war, sonst leer}\n\n'
+  +'Das Verfalldatum steht oft bei „verw. bis“, „Verwendbar bis“, „EXP“ oder einem Sanduhr-Symbol, z. B. 03/2027, 2027-03 oder 03.27. '
+  +'Die Chargennummer (Ch.-B., LOT) ist NICHT das Verfalldatum. '
+  +'"kinder" nur, wenn die Packung ausdrücklich für Kinder, Säuglinge oder Babys ist; "erwachsene" nur, wenn sie ausdrücklich nur für Erwachsene ist; sonst "alle".';
+}
+function applyScan(r,first){
+  if(!r||typeof r!=='object'||Array.isArray(r)){setScan('Nichts erkannt – bitte von Hand ausfüllen oder ein schärferes Foto machen.');return}
+  const put=(id,v)=>{v=typeof v==='string'?v.trim():'';if(!v)return;const el=$('#'+id);if(first||!el.value.trim())el.value=v.slice(0,160)};
+  put('fName',r.name);put('fDetails',r.details);
+  if(typeof r.anwendung==='string'&&r.anwendung.trim()&&!$('#fZweck').value.trim())$('#fZweck').value=r.anwendung.trim().slice(0,120);
+  const ab=parseMonth(typeof r.ablauf==='string'?r.ablauf:'');
+  if(ab&&(first||!$('#fAblauf').value))$('#fAblauf').value=ab;
+  const ht=Number(r.haltbar_nach_anbruch_tage);
+  if(ht>0&&(first||$('#fHalt').value==='0')){let best=HALT[1][0];HALT.slice(1).forEach(([v])=>{if(Math.abs(v-ht)<Math.abs(best-ht))best=v});$('#fHalt').value=String(best);$('#opnD').open=true;$('#moreD').open=true}
+  const k=typeof r.kategorie==='string'?cfg.kats.find(x=>norm(x.name)===norm(r.kategorie)):null;
+  if(k&&first){$('#fKat').value=k.id;$('#fKatNew').hidden=true}
+  if(first&&!editId){
+    const z=String(r.zielgruppe||'').toLowerCase();
+    const kids=['junge','maedchen','baby'],adults=['frau','mann','oma','opa'];
+    formPers=new Set(z==='kinder'?cfg.pers.filter(p=>kids.includes(p.av)).map(p=>p.id):z==='erwachsene'?cfg.pers.filter(p=>adults.includes(p.av)).map(p=>p.id):[]);
+    renderPick();if(formPers.size)$('#moreD').open=true;
+  }
+  const miss=[];if(!$('#fName').value.trim())miss.push('Name');if(!$('#fAblauf').value)miss.push('Ablaufdatum');
+  const u=typeof r.unsicher==='string'?r.unsicher.trim().slice(0,200):'';
+  setScan((miss.length?'Nicht gefunden: '+miss.join(', ')+'. Tipp: Foto von der Seite mit dem Datum. ':'Ausgefüllt. ')+(u?'Hinweis: '+u+' ':'')+'Bitte kurz prüfen, ob Box und Ort stimmen.');
+}
+async function runScan(){
+  if(!sampler||!scanImgs.length)return;
+  if(scanCtl)scanCtl.abort();
+  const ctl=scanCtl=new AbortController(),first=scanImgs.length===1;
+  renderThumbs();setScan('Lese die Packung …',true);
+  try{
+    const r=await sampler.json(scanPrompt(),{images:scanImgs.slice(),signal:ctl.signal});
+    if(ctl!==scanCtl)return;
+    applyScan(r,first);
+  }catch(e){
+    if(ctl!==scanCtl)return;
+    const c=e&&e.code;
+    if(c==='cancelled'){setScan('');return}
+    if(['not_granted','sampling_disabled','not_declared','capability_disabled','capability_removed','images_unavailable'].includes(c)){setScan('');sampler=c==='images_unavailable'?sampler:null;imgMax=0;updScan();toast('Foto-Auslesen ist hier nicht verfügbar');return}
+    setScan(c==='image_rejected'?'Dieses Bild geht nicht – bitte ein anderes Foto (JPG oder PNG).':c==='rate_limited'?'Gerade zu viele Anfragen – bitte gleich nochmal.':c==='session_expired'?'Bitte erneut bei Claude anmelden.':c==='invalid_json'||c==='empty_completion'?'Nichts erkannt – bitte von Hand ausfüllen oder ein schärferes Foto machen.':'Auslesen hat nicht geklappt. Bitte nochmal versuchen.');
+  }finally{if(ctl===scanCtl)scanCtl=null}
+}
+
+/* Ereignisse */
+const setMenu=o=>{$('#addMenu').hidden=!o;$('#addTab').setAttribute('aria-expanded',String(o))};
+$('#addTab').addEventListener('click',e=>{e.stopPropagation();if(!(sampler&&imgMax)){setMenu(false);openSheet(null);return}setMenu($('#addMenu').hidden)});
+$('#addMenu').addEventListener('click',e=>{const b=e.target.closest('[data-cm]');if(!b)return;setMenu(false);const c=b.dataset.cm;if(c==='one'){camMode='new';$('#cam').value='';$('#cam').click()}else if(c==='many')openBulk();else openSheet(null)});
+document.addEventListener('click',e=>{if(!$('#addMenu').hidden&&!e.target.closest('#addMenu')&&!e.target.closest('#addTab'))setMenu(false)});
+document.addEventListener('click',e=>{const b=e.target.closest('[data-bulk]');if(b)openBulk()});
+$('#scanBtn').addEventListener('click',()=>{camMode='add';$('#cam').value='';$('#cam').click()});
+$('#cam').addEventListener('change',e=>{
+  const f=e.target.files&&e.target.files[0];if(!f)return;
+  if(camMode==='new'||$('#sheet').hidden)openSheet(null);
+  scanImgs.push(f);if(imgMax&&scanImgs.length>imgMax)scanImgs=scanImgs.slice(-imgMax);
+  runScan();
+});
+fillSelect($('#fHalt'),HALT.map(([v,t])=>[String(v),t]));
+
+document.querySelector('.tabs').addEventListener('click',e=>{const b=e.target.closest('[data-tab]');if(b)setTab(b.dataset.tab)});
+window.addEventListener('hashchange',()=>{const h=location.hash.slice(1);if(h&&h!==tab&&TABS.includes(h))setTab(h)});
+$('#meBtn').addEventListener('click',()=>setTab('verwalten'));
+$('#bellBtn').addEventListener('click',()=>{F.st='warn';F.seg='alle';F.ort='all';F.kat='all';F.pers='all';setTab('uebersicht');render()});
+$('#sum').addEventListener('click',()=>{if(!meds.some(p=>{const s=stat(p);return s==='soon'||s==='exp'}))return;F.st='warn';F.seg='alle';F.ort='all';render()});
+$('#pdfBtn').addEventListener('click',makePdf);
+$('#pdfBtn2').addEventListener('click',makePdf);
+
+$('#segm').addEventListener('click',e=>{const b=e.target.closest('[data-seg]');if(!b)return;F.seg=b.dataset.seg;if(F.ort!=='all'){const o=ortOf(F.ort);if(!o||(F.seg!=='alle'&&(F.seg==='reise')!==o.reise))F.ort='all'}render()});
+$('#q').addEventListener('input',e=>{F.q=e.target.value;renderOverview()});
+$('#boxChips').addEventListener('click',e=>{const b=e.target.closest('[data-bk]');if(!b)return;F.kat=b.dataset.bk;renderOverview()});
+$('#people').addEventListener('click',e=>{const b=e.target.closest('[data-p]');if(!b)return;F.pers=b.dataset.p;renderOverview()});
+$('#actf').addEventListener('click',e=>{const b=e.target.closest('[data-clr]');if(!b)return;const k=b.dataset.clr;F[k]=k==='seg'?'haus':'all';render()});
+$('#kit').addEventListener('click',e=>{
+  const m=e.target.closest('[data-move]');if(m){moveTo(m.dataset.move,m.dataset.to,m.dataset.old);return}
+  const t=e.target.closest('[data-tpl]');if(t){addTemplate(t.dataset.tpl);return}
+  if(e.target.closest('[data-kitall]')){kitOpen=!kitOpen;renderKit();return}
+  const rv=e.target.closest('[data-rev]');if(rv){openRev(rv.dataset.rev);return}
+  if(e.target.closest('[data-packlist]')){setTab('verwalten');setTimeout(()=>{const s=$('#vorratSec');if(s)s.scrollIntoView({block:'start'})},50)}
+});
+$('#list').addEventListener('click',e=>{
+  if(e.target.closest('[data-add]')){openSheet(null);return}
+  const sg=e.target.closest('[data-seg-go]');if(sg){F.seg=sg.dataset.segGo;F.ort='all';render();window.scrollTo(0,0);return}
+  const q=e.target.closest('[data-qa]');if(q){quick(q.dataset.id,q.dataset.qa);return}
+  const rv=e.target.closest('[data-rev]');if(rv){openRev(rv.dataset.rev);return}
+  const b=e.target.closest('.cmain');if(!b)return;const p=meds.find(m=>m.id===b.dataset.id);if(p)openSheet(p);
+});
+$('#filtBtn').addEventListener('click',()=>{renderFilter();openOv('filt')});
+$('#filt').addEventListener('click',e=>{
+  if(e.target===e.currentTarget||e.target.closest('[data-close]')){closeOv('filt');return}
+  const b=e.target.closest('button');if(!b)return;const d=b.dataset;
+  if(d.fo)F.ort=d.fo;else if(d.fk)F.kat=d.fk;else if(d.fs)F.st=d.fs;else if(d.fso)F.sort=d.fso;
+  else if(b.id==='filtReset'){F.ort='all';F.kat='all';F.st='all';F.sort='date'}
+  else return;
+  renderFilter();renderOverview();
+});
+
+$('#v-kategorien').addEventListener('click',e=>{const b=e.target.closest('[data-rev]');if(b)openRev(b.dataset.rev)});
+$('#kgrid').addEventListener('click',e=>{const b=e.target.closest('[data-kat]');if(!b)return;F.kat=b.dataset.kat;F.seg='haus';F.ort='all';F.st='all';setTab('uebersicht')});
+$('#katList').addEventListener('change',e=>{
+  const i=e.target.closest('[data-rkat]');if(!i)return;const k=cfg.kats.find(x=>x.id===i.dataset.rkat);if(!k)return;
+  const v=i.value.trim();if(!v){i.value=k.name;return}k.name=v.slice(0,60);saveCfg();
+});
+$('#katList').addEventListener('click',async e=>{
+  const b=e.target.closest('[data-dkat]');if(!b)return;const id=b.dataset.dkat;
+  if(cfg.kats.length<2){toast('Mindestens eine Box muss bleiben');return}
+  const n=meds.filter(p=>katId(p.kat)===id).length;
+  if(n){toast('In dieser Box liegen noch '+n+' Packungen – erst umsortieren');return}
+  if(!await ask('Box „'+katName(id)+'“ löschen?'))return;
+  cfg.kats=cfg.kats.filter(k=>k.id!==id);if(F.kat===id)F.kat='all';saveCfg();
+});
+$('#addKat').addEventListener('submit',e=>{
+  e.preventDefault();const v=$('#katIn').value.trim();if(!v)return;
+  if(cfg.kats.some(k=>norm(k.name)===norm(v))){toast('Diese Box gibt es schon');return}
+  cfg.kats.push({id:uid('k'),name:v.slice(0,60)});$('#katIn').value='';$('#katIn').blur();saveCfg();
+});
+
+$('#medForm').addEventListener('submit',e=>{e.preventDefault();saveForm(false)});
+$('#saveMore').addEventListener('click',()=>saveForm(true));
+$('#shClose').addEventListener('click',closeSheet);
+$('#sheet').addEventListener('click',e=>{if(e.target===e.currentTarget)closeSheet()});
+$('#fKat').addEventListener('change',e=>{const n=e.target.value==='__new';$('#fKatNew').hidden=!n;if(n)$('#fKatNew').focus()});
+$('#fPers').addEventListener('click',e=>{const b=e.target.closest('[data-pk]');if(!b)return;const id=b.dataset.pk;if(id==='all')formPers.clear();else if(formPers.has(id))formPers.delete(id);else formPers.add(id);renderPick()});
+$('#fWo').addEventListener('click',e=>{const b=e.target.closest('[data-wo]');if(!b)return;formOrt=b.dataset.wo;const k=$('#fKat').value;renderPick();if(k!=='__new'){fillKat(k)}else{const o=$('#fKat').querySelector('option[value="__new"]');if(o)o.textContent=reiseOrt(formOrt)?'+ Neue Kategorie …':'+ Neue Box …'}});
+$('#fArt').addEventListener('click',e=>{const b=e.target.closest('[data-art]');if(!b)return;formTeil=b.dataset.art==='true';renderPick()});
+$('#splitBtn').addEventListener('click',()=>{const p=meds.find(m=>m.id===editId);if(!p)return;closeSheet();openSplit(p,null,'')});
+$('#fMenge').addEventListener('click',e=>{const b=e.target.closest('[data-mg]');if(!b)return;formMenge=b.dataset.mg;renderPick()});
+document.addEventListener('keydown',e=>{if(e.key!=='Escape')return;if(!$('#addMenu').hidden){setMenu(false);return}if(!$('#conf').hidden){$('#confNo').click();return}if(!$('#sheet').hidden){closeSheet();return}if(!$('#chk').hidden){closeOv('chk');return}if(!$('#split').hidden){closeOv('split');return}if(!$('#rev').hidden){closeOv('rev');return}if(!$('#bulk').hidden){closeBulk();return}if(!$('#filt').hidden)closeOv('filt')});
+$('#delBtn').addEventListener('click',async()=>{
+  const id=editId,p=meds.find(m=>m.id===id);if(!p)return;
+  if(await ask('„'+p.name+'“ wirklich löschen?')){closeSheet();delMed(id);toast('Gelöscht')}
+});
+$('#toShopBtn').addEventListener('click',()=>{
+  const p=meds.find(m=>m.id===editId);if(!p)return;
+  putShop(null,{name:p.name+' ('+placeOf(p.ort,p.kat)+')',done:false,t:Date.now()});closeSheet();toast('Auf der Einkaufsliste');
+});
+
+$('#v-einkauf').addEventListener('click',async e=>{
+  const mv=e.target.closest('[data-move]');if(mv){moveTo(mv.dataset.move,mv.dataset.to,mv.dataset.old);return}
+  const wb=e.target.closest('[data-wbuy]');if(wb){putShop(null,{name:wb.dataset.wbuy.slice(0,120),done:false,t:Date.now()});toast('Auf der Einkaufsliste');return}
+  const buy=e.target.closest('[data-buy]');
+  if(buy){
+    const k=buy.dataset.buy.slice(0,1),id=buy.dataset.buy.slice(2);
+    if(k==='p'){const p=meds.find(m=>m.id===id);if(p)openSheet({...p,menge:'voll',ablauf:'',anbruch:''},'Neue Packung eintragen','Ersetzt die alte Packung. Bitte das neue „Haltbar bis“ eintragen.')}
+    else{const s=cfg.soll.find(x=>x.id===id);if(s)openSheet({name:s.name,ort:s.ort},'Neue Packung eintragen')}
+    return;
+  }
+  const toss=e.target.closest('[data-toss]');
+  if(toss){quick(toss.dataset.toss,'toss');return}
+  const ds=e.target.closest('[data-dshop]');
+  if(ds)delShop(ds.dataset.dshop);
+});
+$('#v-einkauf').addEventListener('change',e=>{const t=e.target.closest('[data-tog]');if(t)putShop(t.dataset.tog,{done:t.checked},true)});
+$('#addShop').addEventListener('submit',e=>{
+  e.preventDefault();const v=$('#shopIn').value.trim();if(!v)return;
+  putShop(null,{name:v.slice(0,120),done:false,t:Date.now()});$('#shopIn').value='';
+});
+$('#clearDone').addEventListener('click',async()=>{for(const x of shop.filter(s=>s.done))await delShop(x.id)});
+$('#copyBtn').addEventListener('click',async()=>{
+  const a=autoShop(),m=shop.filter(x=>!x.done);
+  if(!a.length&&!m.length){toast('Die Liste ist leer');return}
+  const txt=['Einkaufsliste Apotheke',...a.map(o=>'- '+o.name+' ('+o.why+', '+placeOf(o.ort,o.kat)+')'),...m.map(x=>'- '+x.name)].join('\n');
+  try{await navigator.clipboard.writeText(txt);toast('Liste kopiert')}catch(err){toast('Kopieren ist hier nicht möglich')}
+});
+
+const V=$('#v-verwalten');
+V.addEventListener('change',e=>{
+  const t=e.target,d=t.dataset;
+  if(d.rpers){const x=cfg.pers.find(p=>p.id===d.rpers);if(!x)return;const v=t.value.trim();if(!v){t.value=x.name;return}x.name=v.slice(0,40);saveCfg()}
+  else if(d.rsoll){const x=cfg.soll.find(q=>q.id===d.rsoll);if(!x)return;const v=t.value.trim();if(!v){t.value=x.name;return}x.name=v.slice(0,120);saveCfg()}
+  else if(d.apers){const x=cfg.pers.find(p=>p.id===d.apers);if(!x)return;x.av=t.value;t.blur();saveCfg()}
+  else if(d.rort){const o=ortOf(d.rort);if(!o)return;const v=t.value.trim();if(!v){t.value=o.name;return}o.name=v.slice(0,60);saveCfg()}
+  else if(t.id==='warnSel'){cfg.warn=Number(t.value)||3;t.blur();saveCfg()}
+});
+V.addEventListener('click',async e=>{
+  const b=e.target.closest('button');if(!b)return;const d=b.dataset;
+  if(d.dpers){
+    const x=cfg.pers.find(p=>p.id===d.dpers);if(!x)return;
+    if(!await ask(x.name+' aus der Familie entfernen?','Entfernen'))return;
+    cfg.pers=cfg.pers.filter(p=>p.id!==d.dpers);if(F.pers===d.dpers)F.pers='all';saveCfg();
+  }else if(d.dort){
+    if(d.dort==='haus')return;
+    const n=meds.filter(p=>p.ort===d.dort).length;
+    if(n){toast('Dort liegen noch '+n+' Packungen – erst umziehen oder löschen');return}
+    if(!await ask('„'+ortName(d.dort)+'“ löschen?'))return;
+    cfg.orte=cfg.orte.filter(o=>o.id!==d.dort);cfg.soll=cfg.soll.filter(s=>s.ort!==d.dort);if(F.ort===d.dort)F.ort='all';saveCfg();
+  }else if(d.dsoll){cfg.soll=cfg.soll.filter(s=>s.id!==d.dsoll);saveCfg()}
+  else if(d.tpl){addTemplate(d.tpl)}
+});
+V.addEventListener('submit',e=>{
+  const f=e.target;e.preventDefault();
+  if(f.id==='addPers'){const v=$('#persIn').value.trim();if(!v)return;cfg.pers.push({id:uid('p'),name:v.slice(0,40),av:'frau'});$('#persIn').value='';$('#persIn').blur();saveCfg();return}
+  if(f.id==='addOrt'){const v=$('#ortIn').value.trim();if(!v)return;cfg.orte.push({id:uid('o'),name:v.slice(0,60),reise:true});$('#ortIn').value='';$('#ortIn').blur();saveCfg();return}
+  if(f.dataset.ort){
+    const n=f.elements.n.value.trim();if(!n){f.elements.n.focus();return}
+    const mn=Math.max(1,Math.min(20,parseInt(f.elements.m.value,10)||1));
+    cfg.soll.push({id:uid('s'),ort:f.dataset.ort,kat:f.dataset.kat||'',name:n.slice(0,120),min:mn});document.activeElement&&document.activeElement.blur();saveCfg();
+  }
+});
+
+/* Start */
+setTab(location.hash.slice(1)||'uebersicht');
+(async()=>{
+  const C=window.claude;
+  const noDb=()=>{banner('Keine Verbindung zum Add-on – Einträge werden nicht gespeichert.');loaded.m=loaded.s=loaded.c=true;render()};
+  if(!C||typeof C.use!=='function'){noDb();return}
+  C.use('downloads').then(x=>{dl=x}).catch(()=>{});
+  C.use('sample').then(async s=>{
+    if(!s)return;
+    const l=await s.limits().catch(()=>null);
+    if(!l||!l.images)return;
+    sampler=s;imgMax=l.images.maxCount||1;
+    if(Array.isArray(l.images.mediaTypes)&&l.images.mediaTypes.length)$('#cam').accept=l.images.mediaTypes.join(',');
+    updScan();
+  }).catch(()=>{});
+  const timer=setTimeout(()=>{timedOut=true;if(!(loaded.m&&loaded.s&&loaded.c))banner('Das Add-on antwortet gerade nicht. Was du siehst, ist evtl. nicht aktuell.');render()},10000);
+  try{db=await C.use('db')}catch(e){db=null}
+  if(!db){clearTimeout(timer);noDb();return}
+  const ready=()=>{if(loaded.m&&loaded.s&&loaded.c){clearTimeout(timer);if(timedOut)banner('')}};
+  const onErr=k=>()=>{loaded[k]=true;banner('Daten konnten nicht geladen werden. Läuft das Add-on „Hausapotheke“ in Home Assistant?');render()};
+  db.collection('meds').onSnapshot(s=>{meds=s.docs.map(d=>clean(d.id,d.data())).filter(p=>p.name);if(!s.metadata.fromCache)loaded.m=true;ready();render()},onErr('m'));
+  db.collection('shop').onSnapshot(s=>{shop=s.docs.map(d=>{const x=d.data()||{};return {id:d.id,name:String(x.name||'').slice(0,160),done:!!x.done,t:Number(x.t)||0}}).filter(x=>x.name);if(!s.metadata.fromCache)loaded.s=true;ready();render()},onErr('s'));
+  db.doc('config/main').onSnapshot(d=>{cfg=cleanCfg(d.exists?d.data():null);if(!d.metadata.fromCache)loaded.c=true;ready();render()},onErr('c'));
+})();
+}
+</script>
+</body>
+</html>
