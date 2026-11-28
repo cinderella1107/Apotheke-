@@ -2,6 +2,11 @@
 
 Versionen sind Datumsstempel (`JJJJ.MM.TT`). Die neueste Version steht oben.
 
+## 2026.11.28.2
+
+- Installation repariert: Auf aktuellen Home-Assistant-Versionen schlug das Installieren mit „unknown error … build the image“ fehl. Das Add-on gibt sein Basis-Image jetzt selbst an und lässt sich wieder installieren.
+- Logo ist jetzt auch im dunklen Design gut lesbar.
+
 ## 2026.11.28
 
 Erste Version als Home-Assistant-Add-on.
