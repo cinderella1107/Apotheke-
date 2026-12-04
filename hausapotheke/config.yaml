@@ -1,5 +1,5 @@
 name: Hausapotheke
-version: "2026.11.28.2"
+version: "2026.12.04"
 slug: hausapotheke
 description: Medikamenten-Bestand der Familie – Boxen zuhause und Reiseapotheke, mit Einkaufsliste und PDF.
 url: https://github.com/cinderella1107/Apotheke-
@@ -14,3 +14,4 @@ ingress: true
 ingress_port: 8099
 panel_icon: mdi:medical-bag
 panel_title: Hausapotheke
+panel_admin: false
